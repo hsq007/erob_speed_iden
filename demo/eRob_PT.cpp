@@ -301,7 +301,7 @@ int erob_test() {
         printf("Slave %d: Type %d, Address 0x%02x, State Machine actual %d, required %d\n", 
                i, ec_slave[i].eep_id, ec_slave[i].configadr, ec_slave[i].state, EC_STATE_INIT);
         printf("___________________________________________\n");
-        ecx_dcsync0(&ecx_context, i, TRUE, 1000000, 0);  //Synchronize the distributed clock for the slave
+        ecx_dcsync0(&ecx_context, i, TRUE, 2000000, 0);  //Synchronize the distributed clock for the slave
     }
 
     // Map the configured PDOs to the IOmap
@@ -620,7 +620,7 @@ OSAL_THREAD_FUNC_RT ecatthread(void *ptr) {
                     rxpdo.target_torque = 0;
                 } else {
                     rxpdo.controlword = 0x000F;
-                    rxpdo.target_torque = 50;
+                    rxpdo.target_torque = 50; // 电机的电流指令 标幺值 千分比
                 }
                 rxpdo.torque_slope = 100;
                 rxpdo.max_torque = 100;
@@ -666,7 +666,7 @@ int main(int argc, char **argv) {
     inOP = FALSE;
     start_ecatthread_thread = FALSE;
     dorun = 0;
-    ctime_thread = 500;  // 设置周期时间为500us
+    ctime_thread = 2000;  // 设置周期时间为2000us
 
     // 设置最高实时优先级
     struct sched_param param;

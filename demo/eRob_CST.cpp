@@ -782,7 +782,7 @@ int main(int argc, char **argv) {
     inOP = FALSE;
     start_ecatthread_thread = FALSE;
     dorun = 0;
-    ctime_thread = 1000;  // Increase cycle time to 1ms
+    ctime_thread = 1500;  // Increase cycle time to 1ms
 
     // Set highest real-time priority
     struct sched_param param;

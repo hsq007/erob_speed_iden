@@ -903,7 +903,7 @@ int main(int argc, char **argv) {
     inOP = FALSE;
     start_ecatthread_thread = FALSE;
     dorun = 0;
-    ctime_thread = 1000; // 1ms cycle time
+    ctime_thread = 1500; // 1ms cycle time
 
     // Set CPU affinity
     cpu_set_t cpuset;

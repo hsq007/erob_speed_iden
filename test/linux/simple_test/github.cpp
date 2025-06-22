@@ -704,7 +704,7 @@ int main(int argc, char **argv)
     needlf = FALSE;
     inOP = FALSE;
     dorun =0 ;
-    ctime_thread = 1000;// 1ms cycle time
+    ctime_thread = 1500;// 1ms cycle time
     start_ecatthread_thread = FALSE;
 
 

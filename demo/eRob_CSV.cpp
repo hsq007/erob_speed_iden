@@ -29,6 +29,8 @@
 
 #include <sched.h>
 
+#define NETWORK_DEV "eth0" // ethercat网卡的设备号
+
 // Global variables for EtherCAT communication
 char IOmap[4096]; // I/O mapping for EtherCAT
 int expectedWKC; // Expected Work Counter
@@ -143,11 +145,15 @@ int erob_test() {
     // 1. Call ec_config_init() to move from INIT to PRE-OP state.
     printf("__________STEP 1___________________\n");
     // Initialize EtherCAT master on the specified network interface
-    if (ec_init("enp6s0") <= 0) {
+    if (ec_init(NETWORK_DEV) <= 0) {
         printf("Error: Could not initialize EtherCAT master!\n");
         printf("No socket connection on Ethernet port. Execute as root.\n");
         printf("___________________________________________\n");
         return -1; // Return error if initialization fails
+    }
+    else
+    {
+        printf("ec_init on %s succeeded.\n",NETWORK_DEV);
     }
     printf("EtherCAT master initialized successfully.\n");
     printf("___________________________________________\n");

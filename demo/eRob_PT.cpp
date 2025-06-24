@@ -28,6 +28,9 @@
 #include <cstdint>
 
 #include <sched.h>
+#include <stdlib.h>
+#include <termios.h>
+#include <fcntl.h>  // 包含 F_GETFL 和 F_SETFL 的定义
 
 // Define constants for stack size and timing
 #define stack64k (64 * 1024) // Stack size for threads
@@ -68,7 +71,8 @@ int erob_step_7(void);
 int erob_step_8(void);
 int erob_step_9(void);
 int erob_test(void);
-
+int kbhit(void);
+void key_control(void);
 
 // Global variables for EtherCAT communication
 char IOmap[4096]; // I/O mapping for EtherCAT
@@ -109,7 +113,7 @@ int test_count = 0;
 float correct_rate = 0;
 
 // 电机控制参数
-float current_ref = 100.0f;
+float current_ref = 50.0f;
 float current_fbk;
 float speed_fbk;
 float pos_fbk;
@@ -316,6 +320,8 @@ void add_timespec(struct timespec *ts, int64 addtime) {
     }
 }
 
+
+
 /* 
  * EtherCAT check thread function
  * This function monitors the state of the EtherCAT slaves and attempts to recover 
@@ -325,7 +331,12 @@ OSAL_THREAD_FUNC ecatcheck(void *ptr) {
     int slave; // Variable to hold the current slave index
     (void)ptr; // Not used
 
-    while (1) { // Infinite loop for monitoring
+    while (1)
+     { // Infinite loop for monitoring
+
+        // 键盘控制输入
+        key_control();
+
         if (inOP && ((wkc < expectedWKC) || ec_group[currentgroup].docheckstate)) {
             if (needlf) {
                 needlf = FALSE; // Reset line feed flag
@@ -754,4 +765,64 @@ int erob_step_9(void)
         }
     }
     return 0;
+}
+
+// 用于非阻塞读取键盘输入的函数
+int kbhit(void) 
+{
+    struct termios oldt, newt;
+    int ch;
+    int oldf;
+
+    tcgetattr(STDIN_FILENO, &oldt);
+    newt = oldt;
+    newt.c_lflag &= ~(ICANON | ECHO);
+    tcsetattr(STDIN_FILENO, TCSANOW, &newt);
+    oldf = fcntl(STDIN_FILENO, F_GETFL, 0);
+    fcntl(STDIN_FILENO, F_SETFL, oldf | O_NONBLOCK);
+
+    ch = getchar();
+
+    tcsetattr(STDIN_FILENO, TCSANOW, &oldt);
+    fcntl(STDIN_FILENO, F_SETFL, oldf);
+
+    if (ch != EOF) {
+        ungetc(ch, stdin);
+        return 1;
+    }
+
+    return 0;
+}
+
+// 键盘控制函数
+void key_control(void)
+{
+    if (kbhit()) 
+    {
+        char ch = getchar();
+        printf("input cmd:%c\n",ch);
+        switch(ch)
+        {
+            case 'w':
+            {
+                current_ref += 10.0f;
+                break;
+            }
+            case 's':
+            {
+                current_ref -= 10.0f;
+                break;
+            }
+            case 'b':
+            {
+                current_ref = 0.0f;
+                break;
+            }
+            default:
+            {
+                printf("\n w:current up\n s:current down\n b:stop\n");
+                break;
+            }
+        }
+    }
 }

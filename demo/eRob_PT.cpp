@@ -39,12 +39,13 @@
 
 // Structure for RXPDO (Control data sent to slave)
 typedef struct {
-    uint16_t controlword;     // 0x6040:0, 16 bits
-    int16_t target_torque;    // 0x6071:0, 16 bits
-    int32_t torque_slope;     // 0x6087:0, 32 bits
-    uint16_t max_torque;      // 0x6072:0, 16 bits
-    uint8_t mode_of_operation;// 0x6060:0, 8 bits
-    uint8_t padding;          // 8 bits padding
+    uint16_t controlword;     // 0x6040:0, 16 bits 控制字
+    int16_t target_torque;    // 0x6071:0, 16 bits 目标力矩
+    int32_t torque_slope;     // 0x6087:0, 32 bits 力矩斜坡的斜率，写0禁用斜坡
+    uint16_t max_torque;      // 0x6072:0, 16 bits 最大力矩
+    uint8_t mode_of_operation;// 0x6060:0, 8 bits  控制模式
+    int16_t torque_offset;    // 0x60B2:0, 16 bits 扭矩前馈
+    uint8_t padding;          // 8 bits padding    填充位16bit对齐
 } __attribute__((__packed__)) rxpdo_t;
 
 // Structure for TXPDO (Status data received from slave)
@@ -62,7 +63,7 @@ void add_timespec(struct timespec *ts, int64 addtime);
 void set_thread_affinity(pthread_t thread, int cpu_core);
 int erob_step_1(void);
 int erob_step_2(void);
-int erob_step_3(void);
+int erob_map_rxpdo(void);
 int erob_map_txpod(void);
 int erob_step_4(void);
 int erob_step_5(void);
@@ -89,7 +90,7 @@ int64 toff, gl_delta; // Time offset and global delta for synchronization
 
 // Function prototypes for EtherCAT thread functions
 OSAL_THREAD_FUNC ecatcheck(void *ptr); // Function to check the state of EtherCAT slaves
-OSAL_THREAD_FUNC ecatthread(void *ptr); // Real-time EtherCAT thread function
+OSAL_THREAD_FUNC ecat_thread(void *ptr); // Real-time EtherCAT thread function
 
 // Thread handles for the EtherCAT threads
 OSAL_THREAD_HANDLE thread1; // Handle for the EtherCAT check thread
@@ -114,6 +115,7 @@ float correct_rate = 0;
 
 // 电机控制参数
 float current_ref = 50.0f;
+float current_offset = 50.0f;
 float current_fbk;
 float speed_fbk;
 float pos_fbk;
@@ -156,7 +158,7 @@ int erob_test(void)
 {
     erob_step_1();
     erob_step_2();
-    erob_step_3();
+    erob_map_rxpdo();
     erob_map_txpod();
     erob_step_4();
     erob_step_5();
@@ -174,18 +176,15 @@ int erob_test(void)
 }
 
 /* 
- * RT EtherCAT thread function
- * This function handles the real-time processing of EtherCAT data. 
- * It sends and receives process data in a loop, synchronizing with the 
- * distributed clock if available, and ensuring timely execution based on 
- * the specified cycle time.
+模组控制的主要线程，包括发送控制力矩，接收位置速度电流反馈
  */
-OSAL_THREAD_FUNC_RT ecatthread(void *ptr)
+OSAL_THREAD_FUNC_RT ecat_thread(void *ptr)
 {
     struct timespec ts, tleft; // Variables for time management
     int ht; // Variable for high-resolution time
     int64 cycletime; // Variable to hold the cycle time
     struct timeval tp; // Variable for time value
+    rxpdo_t *h_rx = &rxpdo;
 
     // Get the current time in monotonic clock
     clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -226,26 +225,37 @@ OSAL_THREAD_FUNC_RT ecatthread(void *ptr)
                 }
 
                 // 状态机控制
-                if (step <= 2000) {
-                    rxpdo.controlword = 0x0080;
-                    rxpdo.target_torque = 0;
-                } else if (step <= 2300) {
-                    rxpdo.controlword = 0x0006;
-                    rxpdo.target_torque = 0;
-                } else if (step <= 2600) {
-                    rxpdo.controlword = 0x0007;
-                    rxpdo.target_torque = 0;
-                } else if (step <= 3000) {
-                    rxpdo.controlword = 0x000F;
-                    rxpdo.target_torque = 0;
-                } else {
-                    rxpdo.controlword = 0x000F;
-                    rxpdo.target_torque = current_ref; // 电机的电流指令 标幺值 千分比
+                if (step <= 2000) 
+                {
+                    h_rx->controlword = 0x0080;
+                    h_rx->target_torque = 0;
+                } 
+                else if (step <= 2300) 
+                {
+                    h_rx->controlword = 0x0006;
+                    h_rx->target_torque = 0;
+                } 
+                else if (step <= 2600) 
+                {
+                    h_rx->controlword = 0x0007;
+                    h_rx->target_torque = 0;
+                } 
+                else if (step <= 3000)
+                {
+                    h_rx->controlword = 0x000F;
+                    h_rx->target_torque = 0;
+                } 
+                else 
+                {
+                    h_rx->controlword = 0x000F;
+                    h_rx->target_torque = current_ref; // 电机的电流指令 标幺值 千分比
+                    h_rx->torque_offset = current_offset;
                 }
-                rxpdo.torque_slope = 100;
-                rxpdo.max_torque = 100;
-                rxpdo.mode_of_operation = 4;
-                rxpdo.padding = 0;
+                h_rx->torque_slope = 0;
+                h_rx->max_torque = 100;
+                h_rx->mode_of_operation = 4;
+                h_rx->padding = 0;
+
 
                 // 发送数据到从站
                 for (int slave = 1; slave <= ec_slavecount; slave++) {
@@ -261,7 +271,7 @@ OSAL_THREAD_FUNC_RT ecatthread(void *ptr)
                     printf("Status: SW=0x%04x, pos=%d, vel=%d, torque=%d, target_torque=%d\n",
                            txpdo.statusword,
                            txpdo.actual_position, txpdo.actual_velocity,
-                           txpdo.actual_torque, rxpdo.target_torque);
+                           txpdo.actual_torque, h_rx->target_torque);
                 }
 
                 if (step < 8000) {
@@ -464,11 +474,21 @@ int erob_step_2(void)
     return 0;
 }
 
-//3.- Map RXPOD
-int erob_step_3(void)
+/**
+ * 3.- Map RXPDO 配置从站接收过程数据对象RXPDO映射（主站发给从站的数据）（从关节模组角度看是接收）
+ * SDO 数据服务对象
+ * 0x1600~0x1603 是对象字典目录中的1~4号接收对象(Receive PDO 1 mapping)的编号
+ * 一个PDO支持最多255个数据，用索引区分
+ * 索引0需要传入数据的个数0-255，
+ * 索引1-255需要传入32位的值，其中
+ * bit[0:7]是数据的长度, 0x08=8位数据; 0x10=16位数据，0x20=32位数据
+ * bit[8:15]是数据的子索引，没有就写0
+ * bit[15:31]是数据的地址
+ * **/
+int erob_map_rxpdo(void)
 {
    
-    printf("__________STEP 3___________________\n");
+    printf("__________STEP 3: map rx pdo__________________\n");
 
     // Clear RXPDO mapping
     int retval = 0; // Variable to hold the return value of SDO write operations
@@ -482,32 +502,45 @@ int erob_step_3(void)
         retval += ec_SDOwrite(i, 0x1600, 0x00, FALSE, sizeof(zero_map), &zero_map, EC_TIMEOUTSAFE);
         
         // 2. Configure new PDO mapping
-        // Add Control Word
+        // Add Control Word 控制字
         map_object = 0x60400010;  // 0x6040:0 Control Word, 16 bits
         retval += ec_SDOwrite(i, 0x1600, 0x01, FALSE, sizeof(map_object), &map_object, EC_TIMEOUTSAFE);
         
-        // Add Target Torque
-        map_object = 0x60710010;  // 0x6071:0 Target Torque, 16 bits
+        // Add Target Torque 目标扭矩
+        map_object = 0x60710010;  // 0x6071:0 Target Torque, 16 bits 
+        // 映射对象的值包括两个部分，0x6071是目标扭矩的地址，0x00是子索引，0x10表示扭矩是16位数据类型
+        // 通过map_object的地址传入映射对象的值，在erob_map_rxpdo函数运行期间，这个地址是稳定的，调用ec_SDOwrite函数的时候，map_object的内存还不会释放，因此ec_SDOwrite函数可以根据这个地址拿到正确的数值。
+        // 只有当erob_map_rxpdo函数函数运行结束之后，map_object变量才会被释放。
+        // ec_SDOwrite函数中，通过内存拷贝方式，从地址得到map_object的值，memcpy(&SDOp->ldata[0], hp, psize);
         retval += ec_SDOwrite(i, 0x1600, 0x02, FALSE, sizeof(map_object), &map_object, EC_TIMEOUTSAFE);
         
-        // Add Torque Slope
+        // Add Torque Slope 扭矩的斜率，设置为0禁用斜率设置，即时响应
         map_object = 0x60870020;  // 0x6087:0 Torque Slope, 32 bits
         retval += ec_SDOwrite(i, 0x1600, 0x03, FALSE, sizeof(map_object), &map_object, EC_TIMEOUTSAFE);
         
-        // Add Max Torque
+        // Add Max Torque 最大扭矩
         map_object = 0x60720010;  // 0x6072:0 Max Torque, 16 bits
         retval += ec_SDOwrite(i, 0x1600, 0x04, FALSE, sizeof(map_object), &map_object, EC_TIMEOUTSAFE);
         
-        // Add Modes of Operation
+        // Add Modes of Operation 控制模式
         map_object = 0x60600008;  // 0x6060:0 Modes of Operation, 8 bits
         retval += ec_SDOwrite(i, 0x1600, 0x05, FALSE, sizeof(map_object), &map_object, EC_TIMEOUTSAFE);
-        
-        // Add 8-bit padding
-        map_object = 0x00000008;  // 8-bit padding
+
+        map_object = 0x60B20010;  // 0x60B2 电流前馈值，int16_t
         retval += ec_SDOwrite(i, 0x1600, 0x06, FALSE, sizeof(map_object), &map_object, EC_TIMEOUTSAFE);
         
+        // Add 8-bit padding 填充的位
+        /*
+            因 ESC 芯片特性，如果 0x1600（RxPDO0）映射了 0x6060 或 0x1A00（TxPDO0）
+            映射了 0x6061，则还需添加映射一个 8bit 长度的对象（此对象必须位于最后一个
+            子索引），使 PDO 总长度为偶数字节（16bit）对齐，否则 PDO 配置将无法生效，
+            ESC 会报错 SM 配置无效。（参考手册第30页）
+        */
+        map_object = 0x00000008;  // 8-bit padding
+        retval += ec_SDOwrite(i, 0x1600, 0x07, FALSE, sizeof(map_object), &map_object, EC_TIMEOUTSAFE);
+        
         // Change the number of PDO mappings to 6 (including padding)
-        uint8 map_count = 6;  // Mapped 6 objects
+        uint8 map_count = 7;  // 映射7个数据
         retval += ec_SDOwrite(i, 0x1600, 0x00, FALSE, sizeof(map_count), &map_count, EC_TIMEOUTSAFE);
         
         // 4. Configure RXPDO allocation
@@ -530,7 +563,7 @@ int erob_step_3(void)
     return 0;
 }
 
-// Map TXPOD
+// Map TXPOD 配置从站发送过程数据对象TXPDO映射（主站接收的从站的数据）
 int erob_map_txpod(void)
 {
     int retval = 0; // Variable to hold the return value of SDO write operations
@@ -690,7 +723,7 @@ int erob_step_6(void)
 
     // Start the EtherCAT thread for real-time processing
     start_ecatthread_thread = TRUE; // Flag to indicate that the EtherCAT thread should start
-    osal_thread_create_rt(&thread1, stack64k * 2, (void *)&ecatthread, (void *)&ctime_thread); // Create the real-time EtherCAT thread
+    osal_thread_create_rt(&thread1, stack64k * 2, (void *)&ecat_thread, (void *)&ctime_thread); // Create the real-time EtherCAT thread
     // set_thread_affinity(*thread1, 4); // Optional: Set CPU affinity for the thread
     osal_thread_create(&thread2, stack64k * 2, (void *)&ecatcheck, NULL); // Create the EtherCAT check thread
     // set_thread_affinity(*thread2, 5); // Optional: Set CPU affinity for the thread
@@ -813,14 +846,32 @@ void key_control(void)
                 current_ref -= 10.0f;
                 break;
             }
+            case 'q':
+            {
+                current_offset += 10.0f;
+                break;
+            }
+            case 'a':
+            {
+                current_offset -= 10.0f;
+                break;
+            }
             case 'b':
             {
                 current_ref = 0.0f;
+                current_offset = 0.0f;
                 break;
             }
             default:
             {
-                printf("\n w:current up\n s:current down\n b:stop\n");
+                printf("-------------------------------\n");
+                printf("press key to control motor:\n");
+                printf("w: ref     + 10\n");
+                printf("s: ref     - 10\n");
+                printf("a: offset  + 10\n");
+                printf("w: offset  - 10\n");
+                printf("b: stop\n");
+                printf("-------------------------------\n");
                 break;
             }
         }

@@ -37,6 +37,21 @@
 #define NSEC_PER_SEC 1000000000   // Number of nanoseconds in one second
 #define EC_TIMEOUTMON 5000        // Timeout for monitoring in microseconds
 
+// 模组的参数
+#define MOTOR_CURRENT_BASE (5.4f) // 电机的电流基值=额定电流A
+#define MOTOR_ENCODER_SIM  (524288.0f) // 编码为线数
+#define MOTOR_ENCODER_SIM_DIV (1.0f/MOTOR_ENCODER_SIM) // 编码器线数的倒数
+
+// 数学
+#define  YZDN_MATH_K_RPM2RADPS   (0.104719755119660f)
+#define  YZDN_MATH_K_RADPS2RPM   (9.549296585513721f)
+#define  YZDN_MATH_K_RAD2DEG     (57.29577951308232f)
+#define  YZDN_MATH_K_DEG2RAD     (0.017453292519943f)
+#define  YZDN_MATH_PI            (3.141592653589793f)
+#define  YZDN_MATH_2PI           (6.283185307179586f)
+#define  YZDN_MATH_PI_DIV2       (1.570796326794897f)
+#define  YZDN_MATH_EXP1          (2.718281828459046f) // 自然底数e
+
 // Structure for RXPDO (Control data sent to slave)
 typedef struct {
     uint16_t controlword;     // 0x6040:0, 16 bits 控制字
@@ -51,10 +66,26 @@ typedef struct {
 // Structure for TXPDO (Status data received from slave)
 typedef struct {
     uint16_t statusword;      // 0x6041:0, 16 bits
-    int32_t actual_position;  // 0x6064:0, 32 bits
+    int32_t actual_position;  // 0x6064:0, 32 bits 
     int32_t actual_velocity;  // 0x606C:0, 32 bits
     int16_t actual_torque;    // 0x6077:0, 16 bits
 } __attribute__((__packed__)) txpdo_t;
+
+// 电机控制结构体
+typedef struct
+{
+    // 电机控制参数
+    float current_ref = 50.0f;
+    float current_offset = 50.0f;
+    // 反馈参数
+    float current_fbk; // 电流反馈 mA
+    float speed_fbk;   // 速度反馈 rad/s
+    float speed_fbk_rpm; // 速度反馈 rpm
+    float angle_fbk;   // 角度反馈 rad
+    float angle_fbk_deg; // 角度反馈 deg
+    // 电机参数
+    float current_base;    // 电流基值 mA
+}MOTOR_CTRL_t, *MOTOR_CTRL_h;
 
 // Function to synchronize time with the EtherCAT distributed clock
 void ec_sync(int64 reftime, int64 cycletime, int64 *offsettime);
@@ -113,12 +144,10 @@ int test_count_sum = 100;
 int test_count = 0;
 float correct_rate = 0;
 
-// 电机控制参数
-float current_ref = 50.0f;
-float current_offset = 50.0f;
-float current_fbk;
-float speed_fbk;
-float pos_fbk;
+MOTOR_CTRL_t g_motor_ctrl = {
+    .current_ref = 50.0f,
+    .current_base = MOTOR_CURRENT_BASE,
+};
 
 // 主函数
 int main(int argc, char **argv) {
@@ -185,6 +214,8 @@ OSAL_THREAD_FUNC_RT ecat_thread(void *ptr)
     int64 cycletime; // Variable to hold the cycle time
     struct timeval tp; // Variable for time value
     rxpdo_t *h_rx = &rxpdo;
+    txpdo_t *h_tx = &txpdo;
+    MOTOR_CTRL_h h_m = &g_motor_ctrl;
 
     // Get the current time in monotonic clock
     clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -225,6 +256,10 @@ OSAL_THREAD_FUNC_RT ecat_thread(void *ptr)
                 }
 
                 // 状态机控制
+                if (step < 8000) 
+                {
+                    step++;
+                }
                 if (step <= 2000) 
                 {
                     h_rx->controlword = 0x0080;
@@ -248,8 +283,8 @@ OSAL_THREAD_FUNC_RT ecat_thread(void *ptr)
                 else 
                 {
                     h_rx->controlword = 0x000F;
-                    h_rx->target_torque = current_ref; // 电机的电流指令 标幺值 千分比
-                    h_rx->torque_offset = current_offset;
+                    h_rx->target_torque = h_m->current_ref; // 电机的电流指令 标幺值 千分比
+                    h_rx->torque_offset = h_m->current_offset;
                 }
                 h_rx->torque_slope = 0;
                 h_rx->max_torque = 100;
@@ -263,24 +298,26 @@ OSAL_THREAD_FUNC_RT ecat_thread(void *ptr)
                 }
 
                 // 反馈数据
-                pos_fbk = txpdo.actual_position;
-                speed_fbk = txpdo.actual_velocity;
-                current_fbk = txpdo.actual_torque;
+                h_m->angle_fbk      = h_tx->actual_position * MOTOR_ENCODER_SIM_DIV * YZDN_MATH_2PI;
+                h_m->angle_fbk_deg  = h_m->angle_fbk * YZDN_MATH_K_RAD2DEG;
+                h_m->speed_fbk      = h_tx->actual_velocity * MOTOR_ENCODER_SIM_DIV * YZDN_MATH_2PI;
+                h_m->speed_fbk_rpm  = h_m->speed_fbk * YZDN_MATH_K_RADPS2RPM;
+                h_m->current_fbk    = h_tx->actual_torque * h_m->current_base;
 
-                if (dorun % 100 == 0) {
-                    printf("Status: SW=0x%04x, pos=%d, vel=%d, torque=%d, target_torque=%d\n",
-                           txpdo.statusword,
-                           txpdo.actual_position, txpdo.actual_velocity,
-                           txpdo.actual_torque, h_rx->target_torque);
+                // 打印电机控制和运行参数
+                if (dorun % 100 == 0) 
+                {
+                    printf("%d, %d, 0x%04x, %.1f, %.1f, %.1f\n", 
+                        h_rx->target_torque, h_rx->torque_offset, 
+                        h_tx->statusword, 
+                        h_m->angle_fbk_deg, h_m->speed_fbk_rpm, h_m->current_fbk);
                 }
 
-                if (step < 8000) {
-                    step++;
-                }
             } 
 
             // 时钟同步
-            if (ec_slave[0].hasdc) {
+            if (ec_slave[0].hasdc) 
+            {
                 ec_sync(ec_DCtime, cycletime, &toff);
             }
 
@@ -563,13 +600,24 @@ int erob_map_rxpdo(void)
     return 0;
 }
 
-// Map TXPOD 配置从站发送过程数据对象TXPDO映射（主站接收的从站的数据）
+/**
+ * Map TXPOD 配置从站发送过程数据对象TXPDO映射（主站接收的从站的数据）
+ * 这里定义了一个包含从站到主站数据的对象列表。所有 TxPDO 都位于索引
+ * 0x1A00 到 0x1BFF 的对象字典中。
+ * 索引0 字典中数据的个数0-254，
+ * 索引1-255 字典中变量的地址，需要传入32位的值，其中
+ * bit[0:7]是数据的长度, 0x08=8位数据; 0x10=16位数据，0x20=32位数据
+ * bit[8:15]是数据的子索引，没有就写0
+ * bit[15:31]是数据的地址
+ * 
+ * **/
 int erob_map_txpod(void)
 {
     int retval = 0; // Variable to hold the return value of SDO write operations
     uint16 map_1c13;
     uint16 clear_val = 0x0000; // Value to clear the mapping
     uint32 map_object; // Variable to hold the mapping objects
+    printf("__________STEP 3: map tx pdo__________________\n");
     for(int i = 1; i <= ec_slavecount; i++) {
         // First, clear the TXPDO mapping
         clear_val = 0x0000;
@@ -589,10 +637,16 @@ int erob_map_txpod(void)
         retval += ec_SDOwrite(i, 0x1A00, 0x03, FALSE, sizeof(map_object), &map_object, EC_TIMEOUTSAFE);
 
         // Actual Torque (0x6077:0, 16 bits)
+        // 即电机实际电流(mA)=0x6078值×(0x6075值)/1000
         map_object = 0x60770010;
         retval += ec_SDOwrite(i, 0x1A00, 0x04, FALSE, sizeof(map_object), &map_object, EC_TIMEOUTSAFE);
 
-        // Set the number of mapped objects (4 objects)
+        // // 电流基值 额定电流mA (0x6075:0, uint16_t) 对应上位机安全电源界面：持续电流。电机额定电流，它取自电机基本参数。
+        // 读取不到，有空再分析，先直接设置
+        // map_object = 0x60750010;
+        // retval += ec_SDOwrite(i, 0x1A00, 0x05, FALSE, sizeof(map_object), &map_object, EC_TIMEOUTSAFE);
+
+        // Set the number of mapped objects (5 objects)
         uint8 map_count = 4;
         retval += ec_SDOwrite(i, 0x1A00, 0x00, FALSE, sizeof(map_count), &map_count, EC_TIMEOUTSAFE);
 
@@ -833,33 +887,34 @@ void key_control(void)
     if (kbhit()) 
     {
         char ch = getchar();
+        MOTOR_CTRL_h h_m = &g_motor_ctrl;
         printf("input cmd:%c\n",ch);
         switch(ch)
         {
             case 'w':
             {
-                current_ref += 10.0f;
+                h_m->current_ref += 10.0f;
                 break;
             }
             case 's':
             {
-                current_ref -= 10.0f;
+                h_m->current_ref -= 10.0f;
                 break;
             }
             case 'q':
             {
-                current_offset += 10.0f;
+                h_m->current_offset += 10.0f;
                 break;
             }
             case 'a':
             {
-                current_offset -= 10.0f;
+                h_m->current_offset -= 10.0f;
                 break;
             }
             case 'b':
             {
-                current_ref = 0.0f;
-                current_offset = 0.0f;
+                h_m->current_ref = 0.0f;
+                h_m->current_offset = 0.0f;
                 break;
             }
             default:

@@ -155,6 +155,7 @@ int test_count = 0;
 float correct_rate = 0;
 
 MOTOR_CTRL_t g_motor_ctrl;
+FILE *p_file_log = NULL; // 日志文件
 
 // 电机控制参数初始化
 void MOTOR_CTRL_init(void)
@@ -164,6 +165,7 @@ void MOTOR_CTRL_init(void)
     h->current_base = MOTOR_CURRENT_BASE;
     h->speed_ref = 10.0f;
     h->current_max = 5400.0f;
+    h->en_fric = 0x01;
     lpf_init(&h->lpf_current, 0.2f);
     Friction_Identify_init();
 }
@@ -171,6 +173,7 @@ void MOTOR_CTRL_init(void)
 // 主函数
 int main(int argc, char **argv) 
 {
+    p_file_log = fopen("log.txt", "w");
     needlf = FALSE;
     inOP = FALSE;
     start_ecatthread_thread = FALSE;
@@ -257,7 +260,7 @@ OSAL_THREAD_FUNC_RT ecat_thread(void *ptr)
     dorun = 0; // Initialize run flag
     ec_send_processdata(); // Send initial process data
 
-    FILE *file = fopen("log.txt", "w");
+    FILE *file = fopen("data.txt", "w");
     if (file == NULL) 
     {
         ECAT_LOG("can not open log.txt\n");
@@ -960,7 +963,7 @@ void key_control(void)
     {
         char ch = getchar();
         MOTOR_CTRL_h h_m = &g_motor_ctrl;
-        ECAT_LOG("input cmd:%c\n",ch);
+        KEY_LOG("input cmd:%c\n",ch);
         switch(ch)
         {
             case 'w':
@@ -996,27 +999,27 @@ void key_control(void)
             case 'f':
             {
                 h_m->en_fric_comp = (0x01 - h_m->en_fric_comp);
-                ECAT_LOG("en_fric_comp:%d\n", h_m->en_fric_comp);
+                KEY_LOG("en_fric_comp:%d\n", h_m->en_fric_comp);
                 break;
             }
             case 'c':
             {
                 h_m->en_fric = 0x01 - h_m->en_fric;
-                ECAT_LOG("en_fric:%d\n", h_m->en_fric);
+                KEY_LOG("en_fric:%d\n", h_m->en_fric);
                 break;
             }
             default:
             {
-                ECAT_LOG("-------------------------------\n");
-                ECAT_LOG("press key to control motor:\n");
-                ECAT_LOG("w: ref     + 10, spd_ref   +1,\n");
-                ECAT_LOG("s: ref     - 10, spd_ref   -1,\n");
-                ECAT_LOG("a: offset  + 10\n");
-                ECAT_LOG("w: offset  - 10\n");
-                ECAT_LOG("b: stop\n");
-                ECAT_LOG("f: en_fric_comp\n");
-                ECAT_LOG("c: en_fric_c\n");
-                ECAT_LOG("-------------------------------\n");
+                KEY_LOG("-------------------------------\n");
+                KEY_LOG("press key to control motor:\n");
+                KEY_LOG("w: ref     + 10, spd_ref   +1,\n");
+                KEY_LOG("s: ref     - 10, spd_ref   -1,\n");
+                KEY_LOG("a: offset  + 10\n");
+                KEY_LOG("w: offset  - 10\n");
+                KEY_LOG("b: stop\n");
+                KEY_LOG("f: en_fric_comp\n");
+                KEY_LOG("c: en_fric_c\n");
+                KEY_LOG("-------------------------------\n");
                 break;
             }
         }

@@ -31,6 +31,7 @@
 #include <stdlib.h>
 #include <termios.h>
 #include <fcntl.h>  // 包含 F_GETFL 和 F_SETFL 的定义
+#include "friction_identify.h"
 
 // Define constants for stack size and timing
 #define stack64k (64 * 1024) // Stack size for threads
@@ -39,6 +40,8 @@
 
 // 模组的参数
 #define MOTOR_CURRENT_BASE (5.4f) // 电机的电流基值=额定电流A
+#define MOTOR_K_CURRENT2PU1000   (1.0f/(MOTOR_CURRENT_BASE*1000.0f)) // 电流转化为千分之一标幺值
+#define MOTOR_K_PU10002CURRENT   (1000.0F*MOTOR_CURRENT_BASE) // 千分之一标幺值转换位电流值
 #define MOTOR_ENCODER_SIM  (524288.0f) // 编码为线数
 #define MOTOR_ENCODER_SIM_DIV (1.0f/MOTOR_ENCODER_SIM) // 编码器线数的倒数
 
@@ -75,16 +78,20 @@ typedef struct {
 typedef struct
 {
     // 电机控制参数
-    float current_ref = 50.0f;
-    float current_offset = 50.0f;
+    float current_ref; // 电流目标值 mA
+    float current_offset; // 电流前馈 mA
+    float current_max; // 最大电流限制 mA
     // 反馈参数
     float current_fbk; // 电流反馈 mA
     float speed_fbk;   // 速度反馈 rad/s
     float speed_fbk_rpm; // 速度反馈 rpm
     float angle_fbk;   // 角度反馈 rad
     float angle_fbk_deg; // 角度反馈 deg
+    // 摩擦和重力补偿
+    float current_fric; // 摩擦力补偿电流 mA
+    float current_gravity; // 重力补偿电流 mA
     // 电机参数
-    float current_base;    // 电流基值 mA
+    float current_base;    // 电流基值 A
 }MOTOR_CTRL_t, *MOTOR_CTRL_h;
 
 // Function to synchronize time with the EtherCAT distributed clock
@@ -144,13 +151,20 @@ int test_count_sum = 100;
 int test_count = 0;
 float correct_rate = 0;
 
-MOTOR_CTRL_t g_motor_ctrl = {
-    .current_ref = 50.0f,
-    .current_base = MOTOR_CURRENT_BASE,
-};
+MOTOR_CTRL_t g_motor_ctrl;
+
+// 电机控制参数初始化
+void MOTOR_CTRL_init(void)
+{
+    MOTOR_CTRL_t *h =&g_motor_ctrl;
+    h->current_ref = 400.0f;
+    h->current_base = MOTOR_CURRENT_BASE;
+    h->current_max = 5400.0f;
+}
 
 // 主函数
-int main(int argc, char **argv) {
+int main(int argc, char **argv) 
+{
     needlf = FALSE;
     inOP = FALSE;
     start_ecatthread_thread = FALSE;
@@ -216,6 +230,7 @@ OSAL_THREAD_FUNC_RT ecat_thread(void *ptr)
     rxpdo_t *h_rx = &rxpdo;
     txpdo_t *h_tx = &txpdo;
     MOTOR_CTRL_h h_m = &g_motor_ctrl;
+    MOTOR_CTRL_init();
 
     // Get the current time in monotonic clock
     clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -231,25 +246,30 @@ OSAL_THREAD_FUNC_RT ecat_thread(void *ptr)
     dorun = 0; // Initialize run flag
     ec_send_processdata(); // Send initial process data
 
-    while (1) { // Infinite loop for real-time processing
+    while (1) 
+    {   // Infinite loop for real-time processing
         dorun++; // Increment run counter
         /* Calculate next cycle start */
         add_timespec(&ts, cycletime + toff); // Add cycle time to the current time
         /* Wait for the cycle start */
         clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, &tleft); // Sleep until the next cycle
 
-        if (start_ecatthread_thread) { // Check if the EtherCAT thread should run
+        h_m->current_fric = Fric_compensate_step(h_m->speed_fbk_rpm);
+
+        if (start_ecatthread_thread) 
+        {   // Check if the EtherCAT thread should run
             // 接收过程数据
             wkc = ec_receive_processdata(EC_TIMEOUTRET);
 
-            if (wkc >= expectedWKC) {
-                for (int slave = 1; slave <= ec_slavecount; slave++) {
+            if (wkc >= expectedWKC) 
+            {
+                for (int slave = 1; slave <= ec_slavecount; slave++)
+                {
                     memcpy(&txpdo, ec_slave[slave].inputs, sizeof(txpdo_t));
-                    
                     // 检查从站状态
-                    if (ec_slave[slave].state != EC_STATE_OPERATIONAL) {
-                        printf("Warning: Slave %d not in OPERATIONAL state (State: 0x%02x)\n", 
-                               slave, ec_slave[slave].state);
+                    if (ec_slave[slave].state != EC_STATE_OPERATIONAL)
+                    {
+                        printf("Warning: Slave %d not in OPERATIONAL state (State: 0x%02x)\n",  slave, ec_slave[slave].state);
                         ec_slave[slave].state = EC_STATE_OPERATIONAL;
                         ec_writestate(slave);
                     }
@@ -283,11 +303,11 @@ OSAL_THREAD_FUNC_RT ecat_thread(void *ptr)
                 else 
                 {
                     h_rx->controlword = 0x000F;
-                    h_rx->target_torque = h_m->current_ref; // 电机的电流指令 标幺值 千分比
-                    h_rx->torque_offset = h_m->current_offset;
+                    h_rx->target_torque = h_m->current_ref / h_m->current_base; // 电机的电流指令 标幺值 千分比
+                    h_rx->torque_offset = h_m->current_offset / h_m->current_base;
                 }
                 h_rx->torque_slope = 0;
-                h_rx->max_torque = 100;
+                h_rx->max_torque = h_m->current_max / h_m->current_base;
                 h_rx->mode_of_operation = 4;
                 h_rx->padding = 0;
 
@@ -307,10 +327,10 @@ OSAL_THREAD_FUNC_RT ecat_thread(void *ptr)
                 // 打印电机控制和运行参数
                 if (dorun % 100 == 0) 
                 {
-                    printf("%d, %d, 0x%04x, %.1f, %.1f, %.1f\n", 
-                        h_rx->target_torque, h_rx->torque_offset, 
+                    printf("ref:%.1f, offset:%.1f, s:0x%04x, angle:%.1f, spd:%.1f, i:%.1f, fric:%.1f\n", 
+                        h_m->current_ref, h_m->current_offset, 
                         h_tx->statusword, 
-                        h_m->angle_fbk_deg, h_m->speed_fbk_rpm, h_m->current_fbk);
+                        h_m->angle_fbk_deg, h_m->speed_fbk_rpm, h_m->current_fbk, h_m->current_fric);
                 }
 
             } 

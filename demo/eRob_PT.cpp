@@ -88,6 +88,7 @@ typedef struct
     float angle_fbk;   // 角度反馈 rad
     float angle_fbk_deg; // 角度反馈 deg
     // 摩擦和重力补偿
+    uint8_t en_fric_comp; // 打开摩檫力补偿 0x01=开启
     float current_fric; // 摩擦力补偿电流 mA
     float current_gravity; // 重力补偿电流 mA
     // 电机参数
@@ -303,6 +304,10 @@ OSAL_THREAD_FUNC_RT ecat_thread(void *ptr)
                 else 
                 {
                     h_rx->controlword = 0x000F;
+                    if(h_m->en_fric_comp)
+                    {
+                        h_m->current_ref = h_m->current_fric;
+                    }
                     h_rx->target_torque = h_m->current_ref / h_m->current_base; // 电机的电流指令 标幺值 千分比
                     h_rx->torque_offset = h_m->current_offset / h_m->current_base;
                 }
@@ -935,6 +940,13 @@ void key_control(void)
             {
                 h_m->current_ref = 0.0f;
                 h_m->current_offset = 0.0f;
+                break;
+            }
+            // 打开摩檫力补偿
+            case 'f':
+            {
+                h_m->en_fric_comp = (0x01 - h_m->en_fric_comp);
+                printf("en_fric:%d\n", h_m->en_fric_comp);
                 break;
             }
             default:

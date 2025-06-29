@@ -34,6 +34,7 @@
 #include "friction_identify.h"
 #include "yzdn_math.h"
 #include "lpf.h"
+#include "log.h"
 
 // Define constants for stack size and timing
 #define stack64k (64 * 1024) // Stack size for threads
@@ -88,6 +89,7 @@ typedef struct
     float angle_fbk_deg; // 角度反馈 deg
     // 摩擦和重力补偿
     uint8_t en_fric_comp; // 打开摩檫力补偿 0x01=开启
+    uint8_t en_fric;     // 开启摩檫力补偿 0x01=开启
     float current_fric; // 摩擦力补偿电流 mA
     float current_gravity; // 重力补偿电流 mA
     // 电机参数
@@ -163,6 +165,7 @@ void MOTOR_CTRL_init(void)
     h->speed_ref = 10.0f;
     h->current_max = 5400.0f;
     lpf_init(&h->lpf_current, 0.2f);
+    Friction_Identify_init();
 }
 
 // 主函数
@@ -189,13 +192,14 @@ int main(int argc, char **argv)
     CPU_SET(2, &cpuset);  // 使用CPU核心2
     CPU_SET(3, &cpuset);  // 使用CPU核心3
 
-    if (sched_setaffinity(0, sizeof(cpu_set_t), &cpuset) == -1) {
+    if (sched_setaffinity(0, sizeof(cpu_set_t), &cpuset) == -1) 
+    {
         perror("sched_setaffinity");
         return EXIT_FAILURE;
     }
-    printf("Running on CPU cores 2 and 3\n");
+    ECAT_LOG("Running on CPU cores 2 and 3\n");
     erob_test();
-    printf("End program\n");
+    ECAT_LOG("End program\n");
     return EXIT_SUCCESS;
 }
 
@@ -213,11 +217,11 @@ int erob_test(void)
     erob_step_9();
     osal_usleep(1e6);
     ec_close();
-    printf("\n Request init state for all slaves\n");
+    ECAT_LOG("\n Request init state for all slaves\n");
     ec_slave[0].state = EC_STATE_INIT;
     /* request INIT state for all slaves */
     ec_writestate(0);
-    printf("EtherCAT master closed.\n");
+    ECAT_LOG("EtherCAT master closed.\n");
     return 0;
 }
 
@@ -240,13 +244,14 @@ OSAL_THREAD_FUNC_RT ecat_thread(void *ptr)
     clock_gettime(CLOCK_MONOTONIC, &ts);
     ht = (ts.tv_nsec / 1000000) + 1; /* Round to nearest ms */
     ts.tv_nsec = ht * 1000000; // Set nanoseconds to the rounded value
-    if (ts.tv_nsec >= NSEC_PER_SEC) { // If nanoseconds exceed 1 second
+    if (ts.tv_nsec >= NSEC_PER_SEC) 
+    { // If nanoseconds exceed 1 second
         ts.tv_sec++; // Increment seconds
         ts.tv_nsec -= NSEC_PER_SEC; // Adjust nanoseconds
     }
     cycletime = *(int *)ptr * 1000; /* Convert cycle time from ms to ns */
     h_m->dt = cycletime * 1e-9;
-    printf("cycletime:%.3fs\n", h_m->dt);
+    ECAT_LOG("cycletime:%.3fs\n", h_m->dt);
 
     toff = 0; // Initialize time offset
     dorun = 0; // Initialize run flag
@@ -255,7 +260,7 @@ OSAL_THREAD_FUNC_RT ecat_thread(void *ptr)
     FILE *file = fopen("log.txt", "w");
     if (file == NULL) 
     {
-        printf("can not open log.txt\n");
+        ECAT_LOG("can not open log.txt\n");
         return;
     }
 
@@ -269,7 +274,7 @@ OSAL_THREAD_FUNC_RT ecat_thread(void *ptr)
 
         // 摩檫力补偿
         h_m->current_fric = Fric_compensate_step(h_m->speed_fbk_rpm);
-        lpf_step(&h_m->lpf_current, h_m->lpf_current.output, h_m->dt);
+        lpf_step(&h_m->lpf_current, h_m->speed_fbk_rpm, h_m->dt);
 
         if (start_ecatthread_thread) 
         {   // Check if the EtherCAT thread should run
@@ -284,7 +289,7 @@ OSAL_THREAD_FUNC_RT ecat_thread(void *ptr)
                     // 检查从站状态
                     if (ec_slave[slave].state != EC_STATE_OPERATIONAL)
                     {
-                        printf("Warning: Slave %d not in OPERATIONAL state (State: 0x%02x)\n",  slave, ec_slave[slave].state);
+                        ECAT_LOG("Warning: Slave %d not in OPERATIONAL state (State: 0x%02x)\n",  slave, ec_slave[slave].state);
                         ec_slave[slave].state = EC_STATE_OPERATIONAL;
                         ec_writestate(slave);
                     }
@@ -317,6 +322,11 @@ OSAL_THREAD_FUNC_RT ecat_thread(void *ptr)
                 } 
                 else 
                 {
+                    if(h_m->en_fric)
+                    {
+                        Friction_Identify_step(h_m->dt, h_m->speed_fbk_rpm, h_m->lpf_current.output, 0.0f);
+                        h_m->speed_ref = Friction_Identify_get_spd_ref();
+                    }
                     h_rx->controlword = 0x000F;
                     if(h_m->en_fric_comp)
                     {
@@ -324,7 +334,7 @@ OSAL_THREAD_FUNC_RT ecat_thread(void *ptr)
                     }
                     h_rx->target_torque = h_m->current_ref / h_m->current_base; // 电机的电流指令 标幺值 千分比
                     h_rx->torque_offset = h_m->current_offset / h_m->current_base;
-                    h_rx->speed_target = h_m->speed_ref * YZDN_MATH_K_RPM2RADPS * MOTOR_K_RADPS2SIMPS; // 速度目标值puls/s
+                    h_rx->speed_target  = h_m->speed_ref * YZDN_MATH_K_RPM2RADPS * MOTOR_K_RADPS2SIMPS; // 速度目标值puls/s
                 }
                 h_rx->torque_slope = 0;
                 h_rx->max_torque = h_m->current_max / h_m->current_base;
@@ -335,7 +345,8 @@ OSAL_THREAD_FUNC_RT ecat_thread(void *ptr)
 
 
                 // 发送数据到从站
-                for (int slave = 1; slave <= ec_slavecount; slave++) {
+                for (int slave = 1; slave <= ec_slavecount; slave++)
+                {
                     memcpy(ec_slave[slave].outputs, &rxpdo, sizeof(rxpdo_t));
                 }
 
@@ -350,7 +361,8 @@ OSAL_THREAD_FUNC_RT ecat_thread(void *ptr)
                 // 打印电机控制和运行参数
                 if (dorun % 100 == 0) // 5 Hz
                 {
-                    printf("ref:%.1f, offset:%.1f, s:0x%04x, angle:%.1f, spd:%.1f, i:%.1f,%.1f, fric:%.1f\n", 
+                    ECAT_LOG("spd_ref:%.1f, i_ref:%.1f, i_offset:%.1f, s:0x%04x, angle:%.1f, spd:%.1f, i:%.1f,%.1f, fric:%.1f\n", 
+                        h_m->speed_ref,
                         h_m->current_ref, h_m->current_offset, 
                         h_tx->statusword, 
                         h_m->angle_fbk_deg, h_m->speed_fbk_rpm, 
@@ -360,7 +372,8 @@ OSAL_THREAD_FUNC_RT ecat_thread(void *ptr)
                 // 记录日志 50Hz
                 if(dorun % 10 == 0)
                 {
-                    fprintf(file, "%.3f, %.1f, %.1f, %.1f\n", h_m->time, h_m->speed_fbk_rpm, h_m->current_fbk, h_m->lpf_current.output);
+                    fprintf(file, "%.3f, %.1f, %.1f, %.1f\n", 
+                        h_m->time, h_m->speed_fbk_rpm, h_m->current_fbk, h_m->lpf_current.output);
                 }
 
             } 
@@ -437,7 +450,7 @@ OSAL_THREAD_FUNC ecatcheck(void *ptr) {
         if (inOP && ((wkc < expectedWKC) || ec_group[currentgroup].docheckstate)) {
             if (needlf) {
                 needlf = FALSE; // Reset line feed flag
-                printf("\n"); // Print a new line
+                ECAT_LOG("\n"); // Print a new line
             }
             ec_group[currentgroup].docheckstate = FALSE; // Reset check state
             ec_readstate(); // Read the state of all slaves
@@ -445,23 +458,23 @@ OSAL_THREAD_FUNC ecatcheck(void *ptr) {
                 if ((ec_slave[slave].group == currentgroup) && (ec_slave[slave].state != EC_STATE_OPERATIONAL)) {
                     ec_group[currentgroup].docheckstate = TRUE; // Set check state if slave is not operational
                     if (ec_slave[slave].state == (EC_STATE_SAFE_OP + EC_STATE_ERROR)) {
-                        printf("ERROR: Slave %d is in SAFE_OP + ERROR, attempting ack.\n", slave);
+                        ECAT_LOG("ERROR: Slave %d is in SAFE_OP + ERROR, attempting ack.\n", slave);
                         ec_slave[slave].state = (EC_STATE_SAFE_OP + EC_STATE_ACK); // Acknowledge error state
                         ec_writestate(slave); // Write the state change to the slave
                     } else if (ec_slave[slave].state == EC_STATE_SAFE_OP) {
-                        printf("WARNING: Slave %d is in SAFE_OP, changing to OPERATIONAL.\n", slave);
+                        ECAT_LOG("WARNING: Slave %d is in SAFE_OP, changing to OPERATIONAL.\n", slave);
                         ec_slave[slave].state = EC_STATE_OPERATIONAL; // Change state to operational
                         ec_writestate(slave); // Write the state change to the slave
                     } else if (ec_slave[slave].state > EC_STATE_NONE) {
                         if (ec_reconfig_slave(slave, EC_TIMEOUTMON)) { // Reconfigure the slave if needed
                             ec_slave[slave].islost = FALSE; // Mark slave as found
-                            printf("MESSAGE: Slave %d reconfigured\n", slave);
+                            ECAT_LOG("MESSAGE: Slave %d reconfigured\n", slave);
                         }
                     } else if (!ec_slave[slave].islost) {
                         ec_statecheck(slave, EC_STATE_OPERATIONAL,  EC_TIMEOUTRET); // Check the state of the slave
                         if (ec_slave[slave].state == EC_STATE_NONE) {
                             ec_slave[slave].islost = TRUE; // Mark slave as lost
-                            printf("ERROR: Slave %d lost\n", slave);
+                            ECAT_LOG("ERROR: Slave %d lost\n", slave);
                         }
                     }
                 }
@@ -469,16 +482,16 @@ OSAL_THREAD_FUNC ecatcheck(void *ptr) {
                     if (ec_slave[slave].state == EC_STATE_NONE) {
                         if (ec_recover_slave(slave, EC_TIMEOUTMON)) { // Attempt to recover the lost slave
                             ec_slave[slave].islost = FALSE; // Mark slave as found
-                            printf("MESSAGE: Slave %d recovered\n", slave);
+                            ECAT_LOG("MESSAGE: Slave %d recovered\n", slave);
                         }
                     } else {
                         ec_slave[slave].islost = FALSE; // Mark slave as found
-                        printf("MESSAGE: Slave %d found\n", slave);
+                        ECAT_LOG("MESSAGE: Slave %d found\n", slave);
                     }
                 }
             }
             if (!ec_group[currentgroup].docheckstate) {
-                printf("OK: All slaves resumed OPERATIONAL.\n"); // Confirm all slaves are operational
+                ECAT_LOG("OK: All slaves resumed OPERATIONAL.\n"); // Confirm all slaves are operational
             }
         }
     }
@@ -496,42 +509,42 @@ void set_thread_affinity(pthread_t thread, int cpu_core) {
     // Set the thread's CPU affinity
     int result = pthread_setaffinity_np(thread, sizeof(cpu_set_t), &cpuset);
     if (result != 0) {
-        printf("Unable to set CPU affinity for thread %d\n", cpu_core); // Error message if setting fails
+        ECAT_LOG("Unable to set CPU affinity for thread %d\n", cpu_core); // Error message if setting fails
     } else {
-        printf("Thread successfully bound to CPU %d\n", cpu_core); // Confirmation message if successful
+        ECAT_LOG("Thread successfully bound to CPU %d\n", cpu_core); // Confirmation message if successful
     }
 }
 
 // 1. Call ec_config_init() to move from INIT to PRE-OP state.
 int erob_step_1(void)
 {
-    printf("__________STEP 1___________________\n");
+    ECAT_LOG("__________STEP 1___________________\n");
     // Initialize EtherCAT master on the specified network interface
     if (ec_init("eth0") <= 0) {
-        printf("Error: Could not initialize EtherCAT master!\n");
-        printf("No socket connection on Ethernet port. Execute as root.\n");
-        printf("___________________________________________\n");
+        ECAT_LOG("Error: Could not initialize EtherCAT master!\n");
+        ECAT_LOG("No socket connection on Ethernet port. Execute as root.\n");
+        ECAT_LOG("___________________________________________\n");
         return -1; // Return error if initialization fails
     }
-    printf("EtherCAT master initialized successfully.\n");
-    printf("___________________________________________\n");
+    ECAT_LOG("EtherCAT master initialized successfully.\n");
+    ECAT_LOG("___________________________________________\n");
 
     // Search for EtherCAT slaves on the network
     if (ec_config_init(FALSE) <= 0) {
-        printf("Error: Cannot find EtherCAT slaves!\n");
-        printf("___________________________________________\n");
+        ECAT_LOG("Error: Cannot find EtherCAT slaves!\n");
+        ECAT_LOG("___________________________________________\n");
         ec_close(); // Close the EtherCAT connection
         return -1; // Return error if no slaves are found
     }
-    printf("%d slaves found and configured.\n", ec_slavecount); // Print the number of slaves found
-    printf("___________________________________________\n");
+    ECAT_LOG("%d slaves found and configured.\n", ec_slavecount); // Print the number of slaves found
+    ECAT_LOG("___________________________________________\n");
     return 0;
 }
 
 // 2. Change to pre-operational state to configure the PDO registers
 int erob_step_2(void)
 {
-    printf("__________STEP 2___________________\n");
+    ECAT_LOG("__________STEP 2___________________\n");
 
     // Check if the slave is ready to map
     ec_readstate(); // Read the state of the slaves
@@ -539,21 +552,21 @@ int erob_step_2(void)
     for(int i = 1; i <= ec_slavecount; i++) { // Loop through each slave
         if(ec_slave[i].state != EC_STATE_PRE_OP) { // If the slave is not in PRE-OP state
             // Print the current state and status code of the slave
-            printf("Slave %d State=0x%2.2x StatusCode=0x%4.4x : %s\n",
+            ECAT_LOG("Slave %d State=0x%2.2x StatusCode=0x%4.4x : %s\n",
                    i, ec_slave[i].state, ec_slave[i].ALstatuscode, ec_ALstatuscode2string(ec_slave[i].ALstatuscode));
-            printf("\nRequest init state for slave %d\n", i); // Request to change the state to INIT
+            ECAT_LOG("\nRequest init state for slave %d\n", i); // Request to change the state to INIT
             ec_slave[i].state = EC_STATE_INIT; // Set the slave state to INIT
-            printf("___________________________________________\n");
+            ECAT_LOG("___________________________________________\n");
         } else { // If the slave is in PRE-OP state
             ec_slave[0].state = EC_STATE_PRE_OP; // Set the first slave to PRE-OP state
             /* Request EC_STATE_PRE_OP state for all slaves */
             ec_writestate(0); // Write the state change to the slave
             /* Wait for all slaves to reach the PRE-OP state */
             if ((ec_statecheck(0, EC_STATE_PRE_OP,  3 * EC_TIMEOUTSTATE)) == EC_STATE_PRE_OP) {
-                printf("State changed to EC_STATE_PRE_OP: %d \n", EC_STATE_PRE_OP);
-                printf("___________________________________________\n");
+                ECAT_LOG("State changed to EC_STATE_PRE_OP: %d \n", EC_STATE_PRE_OP);
+                ECAT_LOG("___________________________________________\n");
             } else {
-                printf("State EC_STATE_PRE_OP cannot be changed in step 2\n");
+                ECAT_LOG("State EC_STATE_PRE_OP cannot be changed in step 2\n");
                 return -1; // Return error if state change fails
             }
         }
@@ -575,7 +588,7 @@ int erob_step_2(void)
 int erob_map_rxpdo(void)
 {
    
-    printf("__________STEP 3: map rx pdo__________________\n");
+    ECAT_LOG("__________STEP 3: map rx pdo__________________\n");
 
     // Clear RXPDO mapping
     int retval = 0; // Variable to hold the return value of SDO write operations
@@ -648,14 +661,14 @@ int erob_map_rxpdo(void)
         retval += ec_SDOwrite(i, 0x1c12, 0x00, FALSE, sizeof(map_1c12), &map_1c12, EC_TIMEOUTSAFE);
     }
 
-    printf("PDO mapping configuration result: %d\n", retval);
+    ECAT_LOG("PDO mapping configuration result: %d\n", retval);
     if (retval < 0) {
-        printf("PDO mapping failed\n");
+        ECAT_LOG("PDO mapping failed\n");
         return -1;
     }
 
-    printf("RXPOD Mapping set correctly.\n");
-    printf("___________________________________________\n");
+    ECAT_LOG("RXPOD Mapping set correctly.\n");
+    ECAT_LOG("___________________________________________\n");
     return 0;
 }
 
@@ -676,7 +689,7 @@ int erob_map_txpod(void)
     uint16 map_1c13;
     uint16 clear_val = 0x0000; // Value to clear the mapping
     uint32 map_object; // Variable to hold the mapping objects
-    printf("__________STEP 3: map tx pdo__________________\n");
+    ECAT_LOG("__________STEP 3: map tx pdo__________________\n");
     for(int i = 1; i <= ec_slavecount; i++) {
         // First, clear the TXPDO mapping
         clear_val = 0x0000;
@@ -723,23 +736,23 @@ int erob_map_txpod(void)
         retval += ec_SDOwrite(i, 0x1C13, 0x00, FALSE, sizeof(map_1c13), &map_1c13, EC_TIMEOUTSAFE);
     }
 
-    printf("Slave %d TXPDO mapping configuration result: %d\n", SLAVE_ID, retval);
+    ECAT_LOG("Slave %d TXPDO mapping configuration result: %d\n", SLAVE_ID, retval);
 
     if (retval < 0) {
-        printf("TXPDO Mapping failed\n");
-        printf("___________________________________________\n");
+        ECAT_LOG("TXPDO Mapping failed\n");
+        ECAT_LOG("___________________________________________\n");
         return -1;
     }
 
-    printf("TXPDO Mapping set successfully\n");
-    printf("___________________________________________\n");
+    ECAT_LOG("TXPDO Mapping set successfully\n");
+    ECAT_LOG("___________________________________________\n");
     return 0;
 }
 
  //4.- Set ecx_context.manualstatechange = 1. Map PDOs for all slaves by calling ec_config_map().
 int erob_step_4(void)
 {
-    printf("__________STEP 4___________________\n");
+    ECAT_LOG("__________STEP 4___________________\n");
 
     ecx_context.manualstatechange = 1; //Disable automatic state change
     osal_usleep(1e6); //Sleep for 1 second
@@ -747,10 +760,10 @@ int erob_step_4(void)
     // Print the information of the slaves found
     for (int i = 1; i <= ec_slavecount; i++) {
         // (void)ecx_FPWR(ecx_context.port, i, ECT_REG_DCSYNCACT, sizeof(WA), &WA, 5 * EC_TIMEOUTRET);
-        printf("Name: %s\n", ec_slave[i].name); //Print the name of the slave
-        printf("Slave %d: Type %d, Address 0x%02x, State Machine actual %d, required %d\n", 
+        ECAT_LOG("Name: %s\n", ec_slave[i].name); //Print the name of the slave
+        ECAT_LOG("Slave %d: Type %d, Address 0x%02x, State Machine actual %d, required %d\n", 
                 i, ec_slave[i].eep_id, ec_slave[i].configadr, ec_slave[i].state, EC_STATE_INIT);
-        printf("___________________________________________\n");
+        ECAT_LOG("___________________________________________\n");
         ecx_dcsync0(&ecx_context, i, TRUE, 2000000, 0);  //Synchronize the distributed clock for the slave
     }
 
@@ -763,11 +776,11 @@ int erob_step_4(void)
  // Ensure all slaves are in PRE-OP state
 int erob_step_5(void)
 {
-    printf("__________STEP 5___________________\n");
+    ECAT_LOG("__________STEP 5___________________\n");
     // Ensure all slaves are in PRE-OP state
     for(int i = 1; i <= ec_slavecount; i++) {
         if(ec_slave[i].state != EC_STATE_PRE_OP) { // Check if the slave is not in PRE-OP state
-            printf("Slave %d not in PRE-OP state. Current state: %d\n", i, ec_slave[i].state);
+            ECAT_LOG("Slave %d not in PRE-OP state. Current state: %d\n", i, ec_slave[i].state);
             return -1; // Return error if any slave is not in PRE-OP state
         }
     }
@@ -781,26 +794,26 @@ int erob_step_5(void)
 
     // Wait for the state transition
     if (ec_statecheck(0, EC_STATE_SAFE_OP, EC_TIMEOUTSTATE * 4) == EC_STATE_SAFE_OP) {
-        printf("Successfully changed to SAFE_OP state\n"); // Confirm successful state change
+        ECAT_LOG("Successfully changed to SAFE_OP state\n"); // Confirm successful state change
     } else {
-        printf("Failed to change to SAFE_OP state\n");
+        ECAT_LOG("Failed to change to SAFE_OP state\n");
         return -1; // Return error if state change fails
     }
 
     // Calculate the expected Work Counter (WKC)
     expectedWKC = (ec_group[0].outputsWKC * 2) + ec_group[0].inputsWKC; // Calculate expected WKC based on outputs and inputs
-    printf("Calculated workcounter %d\n", expectedWKC);
+    ECAT_LOG("Calculated workcounter %d\n", expectedWKC);
 
     // Read and display basic status information of the slaves
     ec_readstate(); // Read the state of all slaves
     for(int i = 1; i <= ec_slavecount; i++) {
-        printf("Slave %d\n", i);
-        printf("  State: %02x\n", ec_slave[i].state); // Print the state of the slave
-        printf("  ALStatusCode: %04x\n", ec_slave[i].ALstatuscode); // Print the AL status code
-        printf("  Delay: %d\n", ec_slave[i].pdelay); // Print the delay of the slave
-        printf("  Has DC: %d\n", ec_slave[i].hasdc); // Check if the slave supports Distributed Clock
-        printf("  DC Active: %d\n", ec_slave[i].DCactive); // Check if DC is active for the slave
-        printf("  DC supported: %d\n", ec_slave[i].hasdc); // Print if DC is supported
+        ECAT_LOG("Slave %d\n", i);
+        ECAT_LOG("  State: %02x\n", ec_slave[i].state); // Print the state of the slave
+        ECAT_LOG("  ALStatusCode: %04x\n", ec_slave[i].ALstatuscode); // Print the AL status code
+        ECAT_LOG("  Delay: %d\n", ec_slave[i].pdelay); // Print the delay of the slave
+        ECAT_LOG("  Has DC: %d\n", ec_slave[i].hasdc); // Check if the slave supports Distributed Clock
+        ECAT_LOG("  DC Active: %d\n", ec_slave[i].DCactive); // Check if DC is active for the slave
+        ECAT_LOG("  DC supported: %d\n", ec_slave[i].hasdc); // Print if DC is supported
     }
 
     // Read DC synchronization configuration using the correct parameters
@@ -813,12 +826,12 @@ int erob_step_5(void)
         // Read DC synchronization configuration, adding the correct size parameter
         size = sizeof(dcControl);
         if (ec_SDOread(i, 0x1C32, 0x01, FALSE, &size, &dcControl, EC_TIMEOUTSAFE) > 0) {
-            printf("Slave %d DC Configuration:\n", i);
-            printf("  DC Control: 0x%04x\n", dcControl); // Print the DC control configuration
+            ECAT_LOG("Slave %d DC Configuration:\n", i);
+            ECAT_LOG("  DC Control: 0x%04x\n", dcControl); // Print the DC control configuration
             
             size = sizeof(cycleTime);
             if (ec_SDOread(i, 0x1C32, 0x02, FALSE, &size, &cycleTime, EC_TIMEOUTSAFE) > 0) {
-                printf("  Cycle Time: %d ns\n", cycleTime); // Print the cycle time
+                ECAT_LOG("  Cycle Time: %d ns\n", cycleTime); // Print the cycle time
             }
 
         }
@@ -832,7 +845,7 @@ int erob_step_6(void)
     uint8 WA = 0; //Variable for write access
     uint8 my_RA = 0; //Variable for read access
     uint32 TIME_RA; //Variable for time read access
-    printf("__________STEP 6___________________\n");
+    ECAT_LOG("__________STEP 6___________________\n");
 
     // Start the EtherCAT thread for real-time processing
     start_ecatthread_thread = TRUE; // Flag to indicate that the EtherCAT thread should start
@@ -840,12 +853,12 @@ int erob_step_6(void)
     // set_thread_affinity(*thread1, 4); // Optional: Set CPU affinity for the thread
     osal_thread_create(&thread2, stack64k * 2, (void *)&ecatcheck, NULL); // Create the EtherCAT check thread
     // set_thread_affinity(*thread2, 5); // Optional: Set CPU affinity for the thread
-    printf("___________________________________________\n");
+    ECAT_LOG("___________________________________________\n");
 
     my_RA = 0; // Reset read access variable
     for (int cnt = 1; cnt <= ec_slavecount; cnt++) { // Loop through each slave
         ec_SDOread(cnt, 0x1c32, 0x01, FALSE, &rdl, &data_R, EC_TIMEOUTSAFE); // Read DC synchronization data
-        printf("Slave %d DC synchronized 0x1c32: %d\n", cnt, data_R); // Print the synchronization data for each slave
+        ECAT_LOG("Slave %d DC synchronized 0x1c32: %d\n", cnt, data_R); // Print the synchronization data for each slave
     }
     return 0;
 }
@@ -854,7 +867,7 @@ int erob_step_6(void)
 int erob_step_8(void)
 {
     // 8. Transition to OP state
-    printf("__________STEP 8___________________\n");
+    ECAT_LOG("__________STEP 8___________________\n");
 
     // Send process data to the slaves
     ec_send_processdata();
@@ -866,22 +879,22 @@ int erob_step_8(void)
 
     // Wait for the state transition to complete
     if ((ec_statecheck(0, EC_STATE_OPERATIONAL, 5 * EC_TIMEOUTSTATE)) == EC_STATE_OPERATIONAL) {
-        printf("State changed to EC_STATE_OPERATIONAL: %d\n", EC_STATE_OPERATIONAL); // Confirm successful state change
-        printf("___________________________________________\n");
+        ECAT_LOG("State changed to EC_STATE_OPERATIONAL: %d\n", EC_STATE_OPERATIONAL); // Confirm successful state change
+        ECAT_LOG("___________________________________________\n");
     } else {
-        printf("State could not be changed to EC_STATE_OPERATIONAL\n"); // Error message if state change fails
+        ECAT_LOG("State could not be changed to EC_STATE_OPERATIONAL\n"); // Error message if state change fails
         for (int cnt = 1; cnt <= ec_slavecount; cnt++) {
-            printf("ALstatuscode: %d\n", ecx_context.slavelist[cnt].ALstatuscode); // Print AL status codes for each slave
+            ECAT_LOG("ALstatuscode: %d\n", ecx_context.slavelist[cnt].ALstatuscode); // Print AL status codes for each slave
         }
     }
 
     // Read and display the state of all slaves
     ec_readstate(); // Read the state of all slaves
     for (int i = 1; i <= ec_slavecount; i++) {
-        printf("Slave %d: Type %d, Address 0x%02x, State Machine actual %d, required %d\n", 
+        ECAT_LOG("Slave %d: Type %d, Address 0x%02x, State Machine actual %d, required %d\n", 
                i, ec_slave[i].eep_id, ec_slave[i].configadr, ec_slave[i].state, EC_STATE_OPERATIONAL); // Print slave information
-        printf("Name: %s\n", ec_slave[i].name); // Print the name of the slave
-        printf("___________________________________________\n");
+        ECAT_LOG("Name: %s\n", ec_slave[i].name); // Print the name of the slave
+        ECAT_LOG("___________________________________________\n");
     }
     return 0;
 }
@@ -893,10 +906,10 @@ int erob_step_9(void)
     uint8 operation_mode = 4;  // Profile Torque Mode
     uint16_t max_torque = 100;
     // 9. Configure servomotor and mode operation
-    printf("__________STEP 9___________________\n");
+    ECAT_LOG("__________STEP 9___________________\n");
     if (ec_slave[0].state == EC_STATE_OPERATIONAL) {
-        printf("######################################################################################\n");
-        printf("################# All slaves entered into OP state! ##################################\n");
+        ECAT_LOG("######################################################################################\n");
+        ECAT_LOG("################# All slaves entered into OP state! ##################################\n");
 
         for (int i = 1; i <= ec_slavecount; i++)
         {
@@ -947,7 +960,7 @@ void key_control(void)
     {
         char ch = getchar();
         MOTOR_CTRL_h h_m = &g_motor_ctrl;
-        printf("input cmd:%c\n",ch);
+        ECAT_LOG("input cmd:%c\n",ch);
         switch(ch)
         {
             case 'w':
@@ -983,19 +996,27 @@ void key_control(void)
             case 'f':
             {
                 h_m->en_fric_comp = (0x01 - h_m->en_fric_comp);
-                printf("en_fric:%d\n", h_m->en_fric_comp);
+                ECAT_LOG("en_fric_comp:%d\n", h_m->en_fric_comp);
+                break;
+            }
+            case 'c':
+            {
+                h_m->en_fric = 0x01 - h_m->en_fric;
+                ECAT_LOG("en_fric:%d\n", h_m->en_fric);
                 break;
             }
             default:
             {
-                printf("-------------------------------\n");
-                printf("press key to control motor:\n");
-                printf("w: ref     + 10, spd_ref   +1,\n");
-                printf("s: ref     - 10, spd_ref   -1,\n");
-                printf("a: offset  + 10\n");
-                printf("w: offset  - 10\n");
-                printf("b: stop\n");
-                printf("-------------------------------\n");
+                ECAT_LOG("-------------------------------\n");
+                ECAT_LOG("press key to control motor:\n");
+                ECAT_LOG("w: ref     + 10, spd_ref   +1,\n");
+                ECAT_LOG("s: ref     - 10, spd_ref   -1,\n");
+                ECAT_LOG("a: offset  + 10\n");
+                ECAT_LOG("w: offset  - 10\n");
+                ECAT_LOG("b: stop\n");
+                ECAT_LOG("f: en_fric_comp\n");
+                ECAT_LOG("c: en_fric_c\n");
+                ECAT_LOG("-------------------------------\n");
                 break;
             }
         }

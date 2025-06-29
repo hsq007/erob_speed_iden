@@ -1,6 +1,8 @@
 cmake_minimum_required(VERSION 3.8)
 project(erob_soem_demo)
 
+# 设置默认的构建类型为调试模式
+set(CMAKE_BUILD_TYPE Debug)
 
 project(erob_soem_demo LANGUAGES C CXX)
 find_package(Threads REQUIRED)

@@ -67,10 +67,10 @@ void Friction_Identify_init(void)
 {
     ST_FRIC_IDEN_h h = &g_fric_ident;
     h->data_num = 40u;
+    h->start = 0x01;
     h->ref_min = 0.0f;
-    h->ref_max = 29.0f*YZDN_MATH_K_RPM2RADPS;
+    h->ref_max = 29.0f;
     h->stop_time = 20.0f;
-    h->start = 0x00;
     h->stable_time = 5.0f;
     h->ref_dir = 1.0f;
     h->current_max = -100.0f;

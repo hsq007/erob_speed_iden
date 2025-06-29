@@ -32,6 +32,7 @@
 #include <termios.h>
 #include <fcntl.h>  // 包含 F_GETFL 和 F_SETFL 的定义
 #include "friction_identify.h"
+#include "yzdn_math.h"
 
 // Define constants for stack size and timing
 #define stack64k (64 * 1024) // Stack size for threads
@@ -40,20 +41,9 @@
 
 // 模组的参数
 #define MOTOR_CURRENT_BASE (5.4f) // 电机的电流基值=额定电流A
-#define MOTOR_K_CURRENT2PU1000   (1.0f/(MOTOR_CURRENT_BASE*1000.0f)) // 电流转化为千分之一标幺值
-#define MOTOR_K_PU10002CURRENT   (1000.0F*MOTOR_CURRENT_BASE) // 千分之一标幺值转换位电流值
 #define MOTOR_ENCODER_SIM  (524288.0f) // 编码为线数
 #define MOTOR_ENCODER_SIM_DIV (1.0f/MOTOR_ENCODER_SIM) // 编码器线数的倒数
-
-// 数学
-#define  YZDN_MATH_K_RPM2RADPS   (0.104719755119660f)
-#define  YZDN_MATH_K_RADPS2RPM   (9.549296585513721f)
-#define  YZDN_MATH_K_RAD2DEG     (57.29577951308232f)
-#define  YZDN_MATH_K_DEG2RAD     (0.017453292519943f)
-#define  YZDN_MATH_PI            (3.141592653589793f)
-#define  YZDN_MATH_2PI           (6.283185307179586f)
-#define  YZDN_MATH_PI_DIV2       (1.570796326794897f)
-#define  YZDN_MATH_EXP1          (2.718281828459046f) // 自然底数e
+#define MOTOR_K_RADPS2SIMPS   (MOTOR_ENCODER_SIM * 1.0F / YZDN_MATH_2PI) // 弧度每秒换算为脉冲每秒
 
 // Structure for RXPDO (Control data sent to slave)
 typedef struct {
@@ -63,6 +53,9 @@ typedef struct {
     uint16_t max_torque;      // 0x6072:0, 16 bits 最大力矩
     uint8_t mode_of_operation;// 0x6060:0, 8 bits  控制模式
     int16_t torque_offset;    // 0x60B2:0, 16 bits 扭矩前馈
+    int32_t speed_target;     // 0x60FF:0, int32_t 速度目标值 plus/s
+    uint32_t speed_limit;     // 0x60FF:0, uint32_t 最大允许速度 plus/s
+    uint32_t speed_limit_2;   // 0x6080:0, uint32_t 最大允许速度2 plus/s
     uint8_t padding;          // 8 bits padding    填充位16bit对齐
 } __attribute__((__packed__)) rxpdo_t;
 
@@ -77,6 +70,9 @@ typedef struct {
 // 电机控制结构体
 typedef struct
 {
+    // 速度控制参数
+    float speed_ref;  // 速度目标值 rpm
+    float speed_max;  // 最大速度限制 rpm
     // 电机控制参数
     float current_ref; // 电流目标值 mA
     float current_offset; // 电流前馈 mA
@@ -158,8 +154,9 @@ MOTOR_CTRL_t g_motor_ctrl;
 void MOTOR_CTRL_init(void)
 {
     MOTOR_CTRL_t *h =&g_motor_ctrl;
-    h->current_ref = 400.0f;
+    h->current_ref = 0.0f;
     h->current_base = MOTOR_CURRENT_BASE;
+    h->speed_ref = 10.0f;
     h->current_max = 5400.0f;
 }
 
@@ -310,11 +307,14 @@ OSAL_THREAD_FUNC_RT ecat_thread(void *ptr)
                     }
                     h_rx->target_torque = h_m->current_ref / h_m->current_base; // 电机的电流指令 标幺值 千分比
                     h_rx->torque_offset = h_m->current_offset / h_m->current_base;
+                    h_rx->speed_target = h_m->speed_ref * YZDN_MATH_K_RPM2RADPS * MOTOR_K_RADPS2SIMPS; // 速度目标值puls/s
                 }
                 h_rx->torque_slope = 0;
                 h_rx->max_torque = h_m->current_max / h_m->current_base;
-                h_rx->mode_of_operation = 4;
+                h_rx->mode_of_operation = 0x03; // 控制模式，0x03=PV, 0x04=PT, 
                 h_rx->padding = 0;
+                h_rx->speed_limit = 520000;
+                h_rx->speed_limit_2 = 520000;
 
 
                 // 发送数据到从站
@@ -590,6 +590,15 @@ int erob_map_rxpdo(void)
 
         map_object = 0x60B20010;  // 0x60B2 电流前馈值，int16_t
         retval += ec_SDOwrite(i, 0x1600, 0x06, FALSE, sizeof(map_object), &map_object, EC_TIMEOUTSAFE);
+
+        map_object = 0x60FF0020;  // 0x60FF 速度目标值pul/s，int32_t
+        retval += ec_SDOwrite(i, 0x1600, 0x07, FALSE, sizeof(map_object), &map_object, EC_TIMEOUTSAFE);
+
+        map_object = 0x607F0020;  // 0x60FF 最大允许速度pul/s，uint32_t
+        retval += ec_SDOwrite(i, 0x1600, 0x08, FALSE, sizeof(map_object), &map_object, EC_TIMEOUTSAFE);
+
+        map_object = 0x60800020;  // 0x6080 任何方向上允许的最大速度pul/s，uint32_t
+        retval += ec_SDOwrite(i, 0x1600, 0x09, FALSE, sizeof(map_object), &map_object, EC_TIMEOUTSAFE);
         
         // Add 8-bit padding 填充的位
         /*
@@ -599,10 +608,10 @@ int erob_map_rxpdo(void)
             ESC 会报错 SM 配置无效。（参考手册第30页）
         */
         map_object = 0x00000008;  // 8-bit padding
-        retval += ec_SDOwrite(i, 0x1600, 0x07, FALSE, sizeof(map_object), &map_object, EC_TIMEOUTSAFE);
+        retval += ec_SDOwrite(i, 0x1600, 0x00a, FALSE, sizeof(map_object), &map_object, EC_TIMEOUTSAFE);
         
         // Change the number of PDO mappings to 6 (including padding)
-        uint8 map_count = 7;  // 映射7个数据
+        uint8 map_count = 10;  // 映射10个数据
         retval += ec_SDOwrite(i, 0x1600, 0x00, FALSE, sizeof(map_count), &map_count, EC_TIMEOUTSAFE);
         
         // 4. Configure RXPDO allocation

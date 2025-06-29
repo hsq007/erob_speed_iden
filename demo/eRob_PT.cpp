@@ -33,6 +33,7 @@
 #include <fcntl.h>  // 包含 F_GETFL 和 F_SETFL 的定义
 #include "friction_identify.h"
 #include "yzdn_math.h"
+#include "lpf.h"
 
 // Define constants for stack size and timing
 #define stack64k (64 * 1024) // Stack size for threads
@@ -70,6 +71,8 @@ typedef struct {
 // 电机控制结构体
 typedef struct
 {
+    float dt;         // 控制周期 s
+    float time;       // 时间 s
     // 速度控制参数
     float speed_ref;  // 速度目标值 rpm
     float speed_max;  // 最大速度限制 rpm
@@ -89,6 +92,7 @@ typedef struct
     float current_gravity; // 重力补偿电流 mA
     // 电机参数
     float current_base;    // 电流基值 A
+    ST_LPF lpf_current; // 电流低通滤波
 }MOTOR_CTRL_t, *MOTOR_CTRL_h;
 
 // Function to synchronize time with the EtherCAT distributed clock
@@ -158,6 +162,7 @@ void MOTOR_CTRL_init(void)
     h->current_base = MOTOR_CURRENT_BASE;
     h->speed_ref = 10.0f;
     h->current_max = 5400.0f;
+    lpf_init(&h->lpf_current, 0.2f);
 }
 
 // 主函数
@@ -218,6 +223,7 @@ int erob_test(void)
 
 /* 
 模组控制的主要线程，包括发送控制力矩，接收位置速度电流反馈
+500 Hz
  */
 OSAL_THREAD_FUNC_RT ecat_thread(void *ptr)
 {
@@ -239,10 +245,19 @@ OSAL_THREAD_FUNC_RT ecat_thread(void *ptr)
         ts.tv_nsec -= NSEC_PER_SEC; // Adjust nanoseconds
     }
     cycletime = *(int *)ptr * 1000; /* Convert cycle time from ms to ns */
+    h_m->dt = cycletime * 1e-9;
+    printf("cycletime:%.3fs\n", h_m->dt);
 
     toff = 0; // Initialize time offset
     dorun = 0; // Initialize run flag
     ec_send_processdata(); // Send initial process data
+
+    FILE *file = fopen("log.txt", "w");
+    if (file == NULL) 
+    {
+        printf("can not open log.txt\n");
+        return;
+    }
 
     while (1) 
     {   // Infinite loop for real-time processing
@@ -252,7 +267,9 @@ OSAL_THREAD_FUNC_RT ecat_thread(void *ptr)
         /* Wait for the cycle start */
         clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, &tleft); // Sleep until the next cycle
 
+        // 摩檫力补偿
         h_m->current_fric = Fric_compensate_step(h_m->speed_fbk_rpm);
+        lpf_step(&h_m->lpf_current, h_m->lpf_current.output, h_m->dt);
 
         if (start_ecatthread_thread) 
         {   // Check if the EtherCAT thread should run
@@ -323,6 +340,7 @@ OSAL_THREAD_FUNC_RT ecat_thread(void *ptr)
                 }
 
                 // 反馈数据
+                h_m->time           += h_m->dt;
                 h_m->angle_fbk      = h_tx->actual_position * MOTOR_ENCODER_SIM_DIV * YZDN_MATH_2PI;
                 h_m->angle_fbk_deg  = h_m->angle_fbk * YZDN_MATH_K_RAD2DEG;
                 h_m->speed_fbk      = h_tx->actual_velocity * MOTOR_ENCODER_SIM_DIV * YZDN_MATH_2PI;
@@ -330,12 +348,19 @@ OSAL_THREAD_FUNC_RT ecat_thread(void *ptr)
                 h_m->current_fbk    = h_tx->actual_torque * h_m->current_base;
 
                 // 打印电机控制和运行参数
-                if (dorun % 100 == 0) 
+                if (dorun % 100 == 0) // 5 Hz
                 {
-                    printf("ref:%.1f, offset:%.1f, s:0x%04x, angle:%.1f, spd:%.1f, i:%.1f, fric:%.1f\n", 
+                    printf("ref:%.1f, offset:%.1f, s:0x%04x, angle:%.1f, spd:%.1f, i:%.1f,%.1f, fric:%.1f\n", 
                         h_m->current_ref, h_m->current_offset, 
                         h_tx->statusword, 
-                        h_m->angle_fbk_deg, h_m->speed_fbk_rpm, h_m->current_fbk, h_m->current_fric);
+                        h_m->angle_fbk_deg, h_m->speed_fbk_rpm, 
+                        h_m->current_fbk, h_m->lpf_current.output,
+                        h_m->current_fric);
+                }
+                // 记录日志 50Hz
+                if(dorun % 10 == 0)
+                {
+                    fprintf(file, "%.3f, %.1f, %.1f, %.1f\n", h_m->time, h_m->speed_fbk_rpm, h_m->current_fbk, h_m->lpf_current.output);
                 }
 
             } 
@@ -928,11 +953,13 @@ void key_control(void)
             case 'w':
             {
                 h_m->current_ref += 10.0f;
+                h_m->speed_ref += 1.0f;
                 break;
             }
             case 's':
             {
                 h_m->current_ref -= 10.0f;
+                h_m->speed_ref -= 1.0f;
                 break;
             }
             case 'q':
@@ -949,6 +976,7 @@ void key_control(void)
             {
                 h_m->current_ref = 0.0f;
                 h_m->current_offset = 0.0f;
+                h_m->speed_ref = 0.0f;
                 break;
             }
             // 打开摩檫力补偿
@@ -962,8 +990,8 @@ void key_control(void)
             {
                 printf("-------------------------------\n");
                 printf("press key to control motor:\n");
-                printf("w: ref     + 10\n");
-                printf("s: ref     - 10\n");
+                printf("w: ref     + 10, spd_ref   +1,\n");
+                printf("s: ref     - 10, spd_ref   -1,\n");
                 printf("a: offset  + 10\n");
                 printf("w: offset  - 10\n");
                 printf("b: stop\n");

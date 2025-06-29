@@ -46,7 +46,7 @@ typedef struct{
     float spd; // 模组转速 rpm
     float current; // 电流 mA
     float angle_det; // 双编码器插值 deg
-    // 采集平均值
+    // 采集平均值和幅值
     uint16_t cnt;
     float spd_avr; // 模组转速 rpm
     float current_avr; // 电流 mA
@@ -54,6 +54,10 @@ typedef struct{
     float delay; // 延时 s
     float stable_time; // 稳定时间 s
     float stop_time; // 从最大转速停止的时间 s
+    float current_max; // 最大电流 mA
+    float current_min; // 最小电流 mA
+    float current_offset; // 电流的偏置 mA
+    float current_am; // 电流幅值 mA
 }ST_FRIC_IDEN_t, *ST_FRIC_IDEN_h;
 
 
@@ -69,6 +73,8 @@ void Friction_Identify_init(void)
     h->start = 0x00;
     h->stable_time = 5.0f;
     h->ref_dir = 1.0f;
+    h->current_max = -100.0f;
+    h->current_min = 100.0f;
 }
 
 /**
@@ -134,6 +140,15 @@ void Friction_Identify_step(float dt, float spd_fbk, float current_fbk, float an
             h->spd_avr += h->spd;
             h->angle_det_avr += h->angle_det;
             h->current_avr +=h->current;
+            // 查找电流的最大最小值
+            if(h->current > h->current_max)
+            {
+                h->current_max = h->current;
+            }
+            if(h->current < h->current_min)
+            {
+                h->current_min = h->current;
+            }
             h->cnt ++;
             uint16_t data_num = 5000u;
             if(h->cnt > data_num)
@@ -145,7 +160,9 @@ void Friction_Identify_step(float dt, float spd_fbk, float current_fbk, float an
                 h->state = 10u;
                 float ic_firc = Fric_compensate_step(h->spd_avr);
                 float i_err = ic_firc - h->current_avr;
-                FRIC_LOG("%d, %.3f, %.1f, %.1f, %.1f, %.1f", h->ref_idx, h->spd_avr, h->current_avr, h->angle_det_avr, ic_firc, i_err);
+                h->current_am = h->current_max - h->current_min;
+                h->current_offset = 0.5f * (h->current_max + h->current_min);
+                FRIC_LOG("%d, %.3f, %.1f, %.1f, %.1f, %.1f", h->ref_idx, h->spd_avr, h->current_avr, h->current_offset, h->current_am, h->angle_det_avr, ic_firc, i_err);
                 h->spd_avr = 0.0f;
                 h->angle_det_avr  = 0.0f;
                 h->current_avr = 0.0f;

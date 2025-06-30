@@ -58,9 +58,9 @@ void MOTOR_CTRL_init(void)
     MOTOR_CTRL_t *h =&g_motor_ctrl;
     h->current_ref = 0.0f;
     h->current_base = MOTOR_CURRENT_BASE;
-    h->speed_ref = 10.0f;
+    h->speed_ref = 0.0f;
     h->current_max = 5400.0f;
-    // h->en_fric = 0x01;
+    h->en_fric = 0x01;
     lpf_init(&h->lpf_current, 0.2f);
     Friction_Identify_init();
 
@@ -126,21 +126,24 @@ void MOTOR_CTRL_step(float dt)
         h_m->current_ref = h_m->current_fric;
     }
 
+    float current_max = Friction_Identify_get_current_max();
+    float current_min = Friction_Identify_get_current_min();
+
     // 打印电机控制和运行参数
     if (h_m->tick % 500 == 0) // 1 Hz
     {
-        ECAT_LOG("spd_ref:%.1f, i_ref:%.1f, i_offset:%.1f, s:0x%04x, angle:%.1f, spd:%.1f, i:%.1f,%.1f, fric:%.1f\n", 
+        ECAT_LOG("spd_ref:%.1f, i_ref:%.1f, i_offset:%.1f, s:0x%04x, angle:%.1f, spd:%.1f, i:%.1f,%.1f, i_m:%.1f,%.1f\n", 
             h_m->speed_ref,
             h_m->current_ref, h_m->current_offset, 
             h_tx->statusword, 
             h_m->angle_fbk_deg, h_m->speed_fbk_rpm, 
             h_m->current_fbk, h_m->lpf_current.output,
-            h_m->current_fric);
+            current_max, current_min);
     }
     // 记录日志 50Hz
     if(h_m->tick % 10 == 0)
     {
-        fprintf(p_data, "%.3f, %.1f, %.1f, %.1f\n", 
+        fprintf(p_data, "%.3f, %.3f, %.1f, %.1f\n", 
             h_m->time, h_m->speed_fbk_rpm, h_m->current_fbk, h_m->lpf_current.output);
     }
 }

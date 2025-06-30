@@ -47,12 +47,13 @@ typedef struct{
     float current; // 电流 mA
     float angle_det; // 双编码器插值 deg
     // 采集平均值和幅值
-    uint16_t cnt;
+    uint32_t cnt;
     float spd_avr; // 模组转速 rpm
     float current_avr; // 电流 mA
     float angle_det_avr; // 双编码器插值 deg
     float delay; // 延时 s
     float stable_time; // 稳定时间 s
+    float sample_time; // 采样时间 s
     float stop_time; // 从最大转速停止的时间 s
     float current_max; // 最大电流 mA
     float current_min; // 最小电流 mA
@@ -68,7 +69,7 @@ void Friction_Identify_init(void)
     ST_FRIC_IDEN_h h = &g_fric_ident;
     h->data_num = 40u;
     h->start = 0x01;
-    h->ref_min = 0.0f;
+    h->ref_min = 0.375f;
     h->ref_max = 29.0f;
     h->stop_time = 20.0f;
     h->stable_time = 5.0f;
@@ -110,10 +111,11 @@ void Friction_Identify_step(float dt, float spd_fbk, float current_fbk, float an
             h->current_min =  1000.0f;
 
             // 计算转几圈的时间
-            if(h->ref > 0.1f)
+            float ref_abs = YZDN_MATH_absf(h->ref);
+            if(ref_abs > 0.1f)
             {
-                float spd_radps = h->ref * YZDN_MATH_K_RPM2RADPS;
-                h->stable_time = 3.0f * YZDN_MATH_2PI / spd_radps;
+                float spd_radps = ref_abs * YZDN_MATH_K_RPM2RADPS;
+                h->sample_time = 3.0f * YZDN_MATH_2PI / spd_radps;
             }
             
             h->delay += h->dt;
@@ -159,12 +161,13 @@ void Friction_Identify_step(float dt, float spd_fbk, float current_fbk, float an
                 h->current_min = h->current;
             }
             h->cnt ++;
-            uint16_t data_num = 5000u;
-            if(h->cnt > data_num)
+            h->delay += h->dt;
+           
+            if(h->delay > h->sample_time)
             {
-                h->spd_avr /= data_num;
-                h->angle_det_avr /= data_num;
-                h->current_avr /= data_num;
+                h->spd_avr /= h->cnt;
+                h->angle_det_avr /= h->cnt;
+                h->current_avr /= h->cnt;
                 h->cnt = 0x00;
                 h->state = 10u;
                 float ic_firc = Fric_compensate_step(h->spd_avr);
@@ -203,4 +206,16 @@ float Friction_Identify_get_spd_ref(void)
 {
     ST_FRIC_IDEN_h h = &g_fric_ident;
     return h->ref;
+}
+
+float Friction_Identify_get_current_max(void)
+{
+    ST_FRIC_IDEN_h h = &g_fric_ident;
+    return h->current_max;
+}
+
+float Friction_Identify_get_current_min(void)
+{
+    ST_FRIC_IDEN_h h = &g_fric_ident;
+    return h->current_min;
 }

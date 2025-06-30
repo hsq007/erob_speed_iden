@@ -320,7 +320,7 @@ OSAL_THREAD_FUNC ecat_check(void *ptr)
     (void)ptr; // Not used
     struct timespec task_delay = {0, 2000000}; // 单位 ns, 0 秒 2 毫秒
     float dt_s = task_delay.tv_sec + task_delay.tv_nsec * 1e-9;
-    ECAT_LOG("ecat_check task dt = %.4f s", dt_s);
+    ECAT_LOG("ecat_check task dt = %.4f s\n", dt_s);
 
     // Infinite loop for monitoring
     while (1)

@@ -1,8 +1,7 @@
 #ifndef __LOG_H__
 #define __LOG_H__
 #include "stdio.h"
-
-extern FILE *p_file_log;
+#include "motor_control.h"
 
 // #define MAIN_LOG(format, ...) printf("[MAIN]" format"\n", ##__VA_ARGS__)
 // #define FRIC_LOG(format, ...) printf("[FRIC]" format"\n", ##__VA_ARGS__)

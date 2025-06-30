@@ -73,8 +73,6 @@ void Friction_Identify_init(void)
     h->stop_time = 20.0f;
     h->stable_time = 5.0f;
     h->ref_dir = 1.0f;
-    h->current_max = -100.0f;
-    h->current_min = 100.0f;
 }
 
 /**
@@ -98,7 +96,8 @@ void Friction_Identify_step(float dt, float spd_fbk, float current_fbk, float an
             {
                 h->state = 10u;
                 h->start = 0x00;
-                FRIC_LOG("%d, spd(rpm):%.3f, current(mA):%.3f, angle_det(deg):%.3f, current_fric(mA)", h->ref_idx, h->spd_avr, h->current_avr, h->angle_det_avr);
+                FRIC_LOG("%d, spd(rpm):%.3f, current(mA):%.3f, angle_det(deg):%.3f, current_fric(mA)", 
+                    h->ref_idx, h->spd_avr, h->current_avr, h->angle_det_avr);
             }
             break;
         }
@@ -106,10 +105,15 @@ void Friction_Identify_step(float dt, float spd_fbk, float current_fbk, float an
         case 10: // 设置目标转速 等待转速稳定
         {
             h->ref = h->ref_dir * (h->ref_min + h->ref_idx * (h->ref_max - h->ref_min) / (float)h->data_num);
+
+            h->current_max = -1000.0f;
+            h->current_min =  1000.0f;
+
+            // 计算转几圈的时间
             if(h->ref > 0.1f)
             {
-                float speed_radps = h->ref * YZDN_MATH_K_RPM2RADPS;
-                h->stable_time = 3.0f * YZDN_MATH_2PI / speed_radps;
+                float spd_radps = h->ref * YZDN_MATH_K_RPM2RADPS;
+                h->stable_time = 3.0f * YZDN_MATH_2PI / spd_radps;
             }
             
             h->delay += h->dt;
@@ -165,9 +169,12 @@ void Friction_Identify_step(float dt, float spd_fbk, float current_fbk, float an
                 h->state = 10u;
                 float ic_firc = Fric_compensate_step(h->spd_avr);
                 float i_err = ic_firc - h->current_avr;
-                h->current_am = h->current_max - h->current_min;
+                h->current_am = 0.5f * (h->current_max - h->current_min);
                 h->current_offset = 0.5f * (h->current_max + h->current_min);
-                FRIC_LOG("%d, %.3f, %.1f, %.1f, %.1f, %.1f", h->ref_idx, h->spd_avr, h->current_avr, h->current_offset, h->current_am, h->angle_det_avr, ic_firc, i_err);
+                FRIC_LOG("%d, spd:%.3f, i_avr:%.1f, i_max:%.1f, i_min:%.1f, i_offset:%.1f, i_am:%.1f, angel_det:%.1f, ic:%.1f, ic_err:%.1f", 
+                            h->ref_idx, h->spd_avr, 
+                            h->current_avr, h->current_max, h->current_min, h->current_offset, h->current_am, 
+                            h->angle_det_avr, ic_firc, i_err);
                 h->spd_avr = 0.0f;
                 h->angle_det_avr  = 0.0f;
                 h->current_avr = 0.0f;

@@ -10,6 +10,7 @@
 
 #include <stdio.h>
 #include <string.h>
+#include "eRob.h"
 #include "ethercat.h"
 #include <iostream>
 #include <inttypes.h>
@@ -31,71 +32,13 @@
 #include <stdlib.h>
 #include <termios.h>
 #include <fcntl.h>  // 包含 F_GETFL 和 F_SETFL 的定义
-#include "friction_identify.h"
-#include "yzdn_math.h"
-#include "lpf.h"
 #include "log.h"
+#include "motor_control.h"
 
 // Define constants for stack size and timing
 #define stack64k (64 * 1024) // Stack size for threads
 #define NSEC_PER_SEC 1000000000   // Number of nanoseconds in one second
 #define EC_TIMEOUTMON 5000        // Timeout for monitoring in microseconds
-
-// 模组的参数
-#define MOTOR_CURRENT_BASE (5.4f) // 电机的电流基值=额定电流A
-#define MOTOR_ENCODER_SIM  (524288.0f) // 编码为线数
-#define MOTOR_ENCODER_SIM_DIV (1.0f/MOTOR_ENCODER_SIM) // 编码器线数的倒数
-#define MOTOR_K_RADPS2SIMPS   (MOTOR_ENCODER_SIM * 1.0F / YZDN_MATH_2PI) // 弧度每秒换算为脉冲每秒
-
-// Structure for RXPDO (Control data sent to slave)
-typedef struct {
-    uint16_t controlword;     // 0x6040:0, 16 bits 控制字
-    int16_t target_torque;    // 0x6071:0, 16 bits 目标力矩
-    int32_t torque_slope;     // 0x6087:0, 32 bits 力矩斜坡的斜率，写0禁用斜坡
-    uint16_t max_torque;      // 0x6072:0, 16 bits 最大力矩
-    uint8_t mode_of_operation;// 0x6060:0, 8 bits  控制模式
-    int16_t torque_offset;    // 0x60B2:0, 16 bits 扭矩前馈
-    int32_t speed_target;     // 0x60FF:0, int32_t 速度目标值 plus/s
-    uint32_t speed_limit;     // 0x60FF:0, uint32_t 最大允许速度 plus/s
-    uint32_t speed_limit_2;   // 0x6080:0, uint32_t 最大允许速度2 plus/s
-    uint8_t padding;          // 8 bits padding    填充位16bit对齐
-} __attribute__((__packed__)) rxpdo_t;
-
-// Structure for TXPDO (Status data received from slave)
-typedef struct {
-    uint16_t statusword;      // 0x6041:0, 16 bits
-    int32_t actual_position;  // 0x6064:0, 32 bits 
-    int32_t actual_velocity;  // 0x606C:0, 32 bits
-    int16_t actual_torque;    // 0x6077:0, 16 bits
-} __attribute__((__packed__)) txpdo_t;
-
-// 电机控制结构体
-typedef struct
-{
-    float dt;         // 控制周期 s
-    float time;       // 时间 s
-    // 速度控制参数
-    float speed_ref;  // 速度目标值 rpm
-    float speed_max;  // 最大速度限制 rpm
-    // 电机控制参数
-    float current_ref; // 电流目标值 mA
-    float current_offset; // 电流前馈 mA
-    float current_max; // 最大电流限制 mA
-    // 反馈参数
-    float current_fbk; // 电流反馈 mA
-    float speed_fbk;   // 速度反馈 rad/s
-    float speed_fbk_rpm; // 速度反馈 rpm
-    float angle_fbk;   // 角度反馈 rad
-    float angle_fbk_deg; // 角度反馈 deg
-    // 摩擦和重力补偿
-    uint8_t en_fric_comp; // 打开摩檫力补偿 0x01=开启
-    uint8_t en_fric;     // 开启摩檫力补偿 0x01=开启
-    float current_fric; // 摩擦力补偿电流 mA
-    float current_gravity; // 重力补偿电流 mA
-    // 电机参数
-    float current_base;    // 电流基值 A
-    ST_LPF lpf_current; // 电流低通滤波
-}MOTOR_CTRL_t, *MOTOR_CTRL_h;
 
 // Function to synchronize time with the EtherCAT distributed clock
 void ec_sync(int64 reftime, int64 cycletime, int64 *offsettime);
@@ -130,7 +73,7 @@ int ctime_thread; // Cycle time for the EtherCAT thread
 int64 toff, gl_delta; // Time offset and global delta for synchronization
 
 // Function prototypes for EtherCAT thread functions
-OSAL_THREAD_FUNC ecatcheck(void *ptr); // Function to check the state of EtherCAT slaves
+OSAL_THREAD_FUNC ecat_check(void *ptr); // Function to check the state of EtherCAT slaves
 OSAL_THREAD_FUNC ecat_thread(void *ptr); // Real-time EtherCAT thread function
 
 // Thread handles for the EtherCAT threads
@@ -154,31 +97,16 @@ int test_count_sum = 100;
 int test_count = 0;
 float correct_rate = 0;
 
-MOTOR_CTRL_t g_motor_ctrl;
-FILE *p_file_log = NULL; // 日志文件
-
-// 电机控制参数初始化
-void MOTOR_CTRL_init(void)
-{
-    MOTOR_CTRL_t *h =&g_motor_ctrl;
-    h->current_ref = 0.0f;
-    h->current_base = MOTOR_CURRENT_BASE;
-    h->speed_ref = 10.0f;
-    h->current_max = 5400.0f;
-    h->en_fric = 0x01;
-    lpf_init(&h->lpf_current, 0.2f);
-    Friction_Identify_init();
-}
 
 // 主函数
 int main(int argc, char **argv) 
 {
-    p_file_log = fopen("log.txt", "w");
+    MOTOR_CTRL_init();
     needlf = FALSE;
     inOP = FALSE;
     start_ecatthread_thread = FALSE;
     dorun = 0;
-    ctime_thread = 2000;  // 设置周期时间为2000us
+    ctime_thread = 2000;  // 设置周期时间为 us
     // 设置最高实时优先级
     struct sched_param param;
     param.sched_priority = 99;
@@ -230,6 +158,7 @@ int erob_test(void)
 
 /* 
 模组控制的主要线程，包括发送控制力矩，接收位置速度电流反馈
+这里要求实时性，不能跑耗时长的逻辑
 500 Hz
  */
 OSAL_THREAD_FUNC_RT ecat_thread(void *ptr)
@@ -240,8 +169,6 @@ OSAL_THREAD_FUNC_RT ecat_thread(void *ptr)
     struct timeval tp; // Variable for time value
     rxpdo_t *h_rx = &rxpdo;
     txpdo_t *h_tx = &txpdo;
-    MOTOR_CTRL_h h_m = &g_motor_ctrl;
-    MOTOR_CTRL_init();
 
     // Get the current time in monotonic clock
     clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -253,31 +180,19 @@ OSAL_THREAD_FUNC_RT ecat_thread(void *ptr)
         ts.tv_nsec -= NSEC_PER_SEC; // Adjust nanoseconds
     }
     cycletime = *(int *)ptr * 1000; /* Convert cycle time from ms to ns */
-    h_m->dt = cycletime * 1e-9;
-    ECAT_LOG("cycletime:%.3fs\n", h_m->dt);
+    float dt = cycletime * 1e-9; // 控制周期 s
+    ECAT_LOG("cycletime:%.3fs\n", dt);
 
     toff = 0; // Initialize time offset
     dorun = 0; // Initialize run flag
     ec_send_processdata(); // Send initial process data
 
-    FILE *file = fopen("data.txt", "w");
-    if (file == NULL) 
-    {
-        ECAT_LOG("can not open log.txt\n");
-        return;
-    }
-
     while (1) 
     {   // Infinite loop for real-time processing
-        dorun++; // Increment run counter
         /* Calculate next cycle start */
         add_timespec(&ts, cycletime + toff); // Add cycle time to the current time
         /* Wait for the cycle start */
         clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, &tleft); // Sleep until the next cycle
-
-        // 摩檫力补偿
-        h_m->current_fric = Fric_compensate_step(h_m->speed_fbk_rpm);
-        lpf_step(&h_m->lpf_current, h_m->speed_fbk_rpm, h_m->dt);
 
         if (start_ecatthread_thread) 
         {   // Check if the EtherCAT thread should run
@@ -299,6 +214,8 @@ OSAL_THREAD_FUNC_RT ecat_thread(void *ptr)
                 }
 
                 // 状态机控制
+                // 设置电机控制参数 必须放在这里才能转
+                *h_rx = MOTOR_CTRL_get_cmd();
                 if (step < 8000) 
                 {
                     step++;
@@ -325,27 +242,8 @@ OSAL_THREAD_FUNC_RT ecat_thread(void *ptr)
                 } 
                 else 
                 {
-                    if(h_m->en_fric)
-                    {
-                        Friction_Identify_step(h_m->dt, h_m->speed_fbk_rpm, h_m->lpf_current.output, 0.0f);
-                        h_m->speed_ref = Friction_Identify_get_spd_ref();
-                    }
                     h_rx->controlword = 0x000F;
-                    if(h_m->en_fric_comp)
-                    {
-                        h_m->current_ref = h_m->current_fric;
-                    }
-                    h_rx->target_torque = h_m->current_ref / h_m->current_base; // 电机的电流指令 标幺值 千分比
-                    h_rx->torque_offset = h_m->current_offset / h_m->current_base;
-                    h_rx->speed_target  = h_m->speed_ref * YZDN_MATH_K_RPM2RADPS * MOTOR_K_RADPS2SIMPS; // 速度目标值puls/s
                 }
-                h_rx->torque_slope = 0;
-                h_rx->max_torque = h_m->current_max / h_m->current_base;
-                h_rx->mode_of_operation = 0x03; // 控制模式，0x03=PV, 0x04=PT, 
-                h_rx->padding = 0;
-                h_rx->speed_limit = 520000;
-                h_rx->speed_limit_2 = 520000;
-
 
                 // 发送数据到从站
                 for (int slave = 1; slave <= ec_slavecount; slave++)
@@ -353,32 +251,8 @@ OSAL_THREAD_FUNC_RT ecat_thread(void *ptr)
                     memcpy(ec_slave[slave].outputs, &rxpdo, sizeof(rxpdo_t));
                 }
 
-                // 反馈数据
-                h_m->time           += h_m->dt;
-                h_m->angle_fbk      = h_tx->actual_position * MOTOR_ENCODER_SIM_DIV * YZDN_MATH_2PI;
-                h_m->angle_fbk_deg  = h_m->angle_fbk * YZDN_MATH_K_RAD2DEG;
-                h_m->speed_fbk      = h_tx->actual_velocity * MOTOR_ENCODER_SIM_DIV * YZDN_MATH_2PI;
-                h_m->speed_fbk_rpm  = h_m->speed_fbk * YZDN_MATH_K_RADPS2RPM;
-                h_m->current_fbk    = h_tx->actual_torque * h_m->current_base;
-
-                // 打印电机控制和运行参数
-                if (dorun % 100 == 0) // 5 Hz
-                {
-                    ECAT_LOG("spd_ref:%.1f, i_ref:%.1f, i_offset:%.1f, s:0x%04x, angle:%.1f, spd:%.1f, i:%.1f,%.1f, fric:%.1f\n", 
-                        h_m->speed_ref,
-                        h_m->current_ref, h_m->current_offset, 
-                        h_tx->statusword, 
-                        h_m->angle_fbk_deg, h_m->speed_fbk_rpm, 
-                        h_m->current_fbk, h_m->lpf_current.output,
-                        h_m->current_fric);
-                }
-                // 记录日志 50Hz
-                if(dorun % 10 == 0)
-                {
-                    fprintf(file, "%.3f, %.1f, %.1f, %.1f\n", 
-                        h_m->time, h_m->speed_fbk_rpm, h_m->current_fbk, h_m->lpf_current.output);
-                }
-
+                // 读取电机反馈参数
+                MOTOR_CTRL_set_fbk_raw(*h_tx);
             } 
 
             // 时钟同步
@@ -392,6 +266,7 @@ OSAL_THREAD_FUNC_RT ecat_thread(void *ptr)
         }
     }
 }
+
 
 
 /* 
@@ -434,23 +309,27 @@ void add_timespec(struct timespec *ts, int64 addtime) {
 }
 
 
-
 /* 
  * EtherCAT check thread function
  * This function monitors the state of the EtherCAT slaves and attempts to recover 
  * any slaves that are not in the operational state.
  */
-OSAL_THREAD_FUNC ecatcheck(void *ptr) {
+OSAL_THREAD_FUNC ecat_check(void *ptr)
+{
     int slave; // Variable to hold the current slave index
     (void)ptr; // Not used
+    struct timespec task_delay = {0, 2000000}; // 单位 ns, 0 秒 2 毫秒
+    float dt_s = task_delay.tv_sec + task_delay.tv_nsec * 1e-9;
+    ECAT_LOG("ecat_check task dt = %.4f s", dt_s);
 
+    // Infinite loop for monitoring
     while (1)
-     { // Infinite loop for monitoring
+    { 
+        // 电机控制相关
+        MOTOR_CTRL_step(dt_s);
 
-        // 键盘控制输入
-        key_control();
-
-        if (inOP && ((wkc < expectedWKC) || ec_group[currentgroup].docheckstate)) {
+        if (inOP && ((wkc < expectedWKC) || ec_group[currentgroup].docheckstate))
+        {
             if (needlf) {
                 needlf = FALSE; // Reset line feed flag
                 ECAT_LOG("\n"); // Print a new line
@@ -497,6 +376,8 @@ OSAL_THREAD_FUNC ecatcheck(void *ptr) {
                 ECAT_LOG("OK: All slaves resumed OPERATIONAL.\n"); // Confirm all slaves are operational
             }
         }
+        // 线程精确延时
+        nanosleep(&task_delay, NULL);
     }
 }
 
@@ -854,7 +735,7 @@ int erob_step_6(void)
     start_ecatthread_thread = TRUE; // Flag to indicate that the EtherCAT thread should start
     osal_thread_create_rt(&thread1, stack64k * 2, (void *)&ecat_thread, (void *)&ctime_thread); // Create the real-time EtherCAT thread
     // set_thread_affinity(*thread1, 4); // Optional: Set CPU affinity for the thread
-    osal_thread_create(&thread2, stack64k * 2, (void *)&ecatcheck, NULL); // Create the EtherCAT check thread
+    osal_thread_create(&thread2, stack64k * 2, (void *)&ecat_check, NULL); // Create the EtherCAT check thread
     // set_thread_affinity(*thread2, 5); // Optional: Set CPU affinity for the thread
     ECAT_LOG("___________________________________________\n");
 
@@ -929,99 +810,3 @@ int erob_step_9(void)
     return 0;
 }
 
-// 用于非阻塞读取键盘输入的函数
-int kbhit(void) 
-{
-    struct termios oldt, newt;
-    int ch;
-    int oldf;
-
-    tcgetattr(STDIN_FILENO, &oldt);
-    newt = oldt;
-    newt.c_lflag &= ~(ICANON | ECHO);
-    tcsetattr(STDIN_FILENO, TCSANOW, &newt);
-    oldf = fcntl(STDIN_FILENO, F_GETFL, 0);
-    fcntl(STDIN_FILENO, F_SETFL, oldf | O_NONBLOCK);
-
-    ch = getchar();
-
-    tcsetattr(STDIN_FILENO, TCSANOW, &oldt);
-    fcntl(STDIN_FILENO, F_SETFL, oldf);
-
-    if (ch != EOF) {
-        ungetc(ch, stdin);
-        return 1;
-    }
-
-    return 0;
-}
-
-// 键盘控制函数
-void key_control(void)
-{
-    if (kbhit()) 
-    {
-        char ch = getchar();
-        MOTOR_CTRL_h h_m = &g_motor_ctrl;
-        KEY_LOG("input cmd:%c\n",ch);
-        switch(ch)
-        {
-            case 'w':
-            {
-                h_m->current_ref += 10.0f;
-                h_m->speed_ref += 1.0f;
-                break;
-            }
-            case 's':
-            {
-                h_m->current_ref -= 10.0f;
-                h_m->speed_ref -= 1.0f;
-                break;
-            }
-            case 'q':
-            {
-                h_m->current_offset += 10.0f;
-                break;
-            }
-            case 'a':
-            {
-                h_m->current_offset -= 10.0f;
-                break;
-            }
-            case 'b':
-            {
-                h_m->current_ref = 0.0f;
-                h_m->current_offset = 0.0f;
-                h_m->speed_ref = 0.0f;
-                break;
-            }
-            // 打开摩檫力补偿
-            case 'f':
-            {
-                h_m->en_fric_comp = (0x01 - h_m->en_fric_comp);
-                KEY_LOG("en_fric_comp:%d\n", h_m->en_fric_comp);
-                break;
-            }
-            case 'c':
-            {
-                h_m->en_fric = 0x01 - h_m->en_fric;
-                KEY_LOG("en_fric:%d\n", h_m->en_fric);
-                break;
-            }
-            default:
-            {
-                KEY_LOG("-------------------------------\n");
-                KEY_LOG("press key to control motor:\n");
-                KEY_LOG("w: ref     + 10, spd_ref   +1,\n");
-                KEY_LOG("s: ref     - 10, spd_ref   -1,\n");
-                KEY_LOG("a: offset  + 10\n");
-                KEY_LOG("w: offset  - 10\n");
-                KEY_LOG("b: stop\n");
-                KEY_LOG("f: en_fric_comp\n");
-                KEY_LOG("c: en_fric_c\n");
-                KEY_LOG("-------------------------------\n");
-                break;
-            }
-        }
-    }
-}

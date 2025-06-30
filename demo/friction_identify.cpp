@@ -106,6 +106,11 @@ void Friction_Identify_step(float dt, float spd_fbk, float current_fbk, float an
         case 10: // 设置目标转速 等待转速稳定
         {
             h->ref = h->ref_dir * (h->ref_min + h->ref_idx * (h->ref_max - h->ref_min) / (float)h->data_num);
+            if(h->ref > 0.1f)
+            {
+                float speed_radps = h->ref * YZDN_MATH_K_RPM2RADPS;
+                h->stable_time = 3.0f * YZDN_MATH_2PI / speed_radps;
+            }
             
             h->delay += h->dt;
             if(h->delay > h->stable_time)

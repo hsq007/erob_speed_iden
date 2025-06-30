@@ -38,41 +38,14 @@ make
 ## Usage
 ### Running demo:
 
-1. CSV mode:
-```bash
-sudo ./build/demo/eRob_CSV
-```
+隔离两个CPU单独运行程序
+（1）编辑 /boot/cmdline.txt 文件，在文件末尾添加
+isolcpus=2,3
+（2）重启
+（3）htop 看CPU占用率应该为0
+（4）使用这两个CPU运行程序
 
-2. Launch the position subscriber (PP):
 ```bash
-sudo ./build/demo/eRob_PP_subscriber
-python3 src/erob_ros/src/eCoder_fake.py
-```
-
-3. Launch the position subscriber (CSP):
-```bash
-sudo ./build/demo/eRob_CSP_subscriber
-python3 src/erob_ros/src/eCoder_fake.py
+sudo taskset -c 2,3 ./eRob_PT
 ``` 
 
-4. Launch the cyclic synchronous position mode (CSP):
-```bash
-sudo ./build/demo/eRob_CSP
-``` 
-
-5. Launch the profile torque mode (PT):
-In this mode, we can control the torque of the servo motor and have added PDO mapping to obtain the position, speed, torque, and status word of the servo motor. 
-
-```bash
-sudo ./build/demo/eRob_PT
-``` 
-If you want to consult the object dictionary, you can run the following command and then run `sudo ./build/test/linux/slaveinfo <ethercat_device> -map` to view the object dictionary.
-
-
-6. Launch the cyclic synchronous torque mode (CST):
-In this mode, we can control the torque of the servo motor and have added PDO mapping to obtain the position, speed, torque, and status word of the servo motor. 
-
-```bash
-sudo ./build/demo/eRob_CST
-``` 
-If you want to consult the object dictionary, you can run the following command and then run `sudo ./build/test/linux/slaveinfo <ethercat_device> -map` to view the object dictionary.

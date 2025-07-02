@@ -60,7 +60,8 @@ void MOTOR_CTRL_init(void)
     h->current_base = MOTOR_CURRENT_BASE;
     h->speed_ref = 0.0f;
     h->current_max = 5400.0f;
-    h->en_fric = 0x01;
+    // h->en_fric = 0x01;
+    h->en_fric_comp = 0x01;
     lpf_init(&h->lpf_current, 0.2f);
     Friction_Identify_init();
 
@@ -68,7 +69,7 @@ void MOTOR_CTRL_init(void)
     h->cmd_raw.controlword = 0x000F;
     h->cmd_raw.torque_slope = 0x00;
     h->cmd_raw.max_torque = h->current_max / h->current_base;
-    h->cmd_raw.mode_of_operation = 0x03; // 控制模式 0X03=PV, 0X04=PT
+    h->cmd_raw.mode_of_operation = 0x04; // 控制模式 0X03=PV, 0X04=PT
     h->cmd_raw.padding = 0x00;
     h->cmd_raw.speed_limit = MOTOR_ENCODER_SIM; // 最大转速
     h->cmd_raw.speed_limit_2 = MOTOR_ENCODER_SIM;
@@ -132,13 +133,13 @@ void MOTOR_CTRL_step(float dt)
     // 打印电机控制和运行参数
     if (h_m->tick % 500 == 0) // 1 Hz
     {
-        ECAT_LOG("spd_ref:%.1f, i_ref:%.1f, i_offset:%.1f, s:0x%04x, angle:%.1f, spd:%.1f, i:%.1f,%.1f, i_m:%.1f,%.1f\n", 
+        ECAT_LOG("spd_ref:%.1f, i_ref:%.1f, i_offset:%.1f, s:0x%04x, angle:%.1f, spd:%.1f, i:%.1f,%.1f, i_m:%.1f,%.1f, i_fric:%.1f\n", 
             h_m->speed_ref,
             h_m->current_ref, h_m->current_offset, 
             h_tx->statusword, 
             h_m->angle_fbk_deg, h_m->speed_fbk_rpm, 
             h_m->current_fbk, h_m->lpf_current.output,
-            current_max, current_min);
+            current_max, current_min, h_m->current_fric);
     }
     // 记录日志 50Hz
     if(h_m->tick % 10 == 0)

@@ -5,10 +5,18 @@
 
 void Friction_Identify_init(void);
 void Friction_Identify_step(float dt, float spd_fbk, float current_fbk, float angle_det);
-float Fric_compensate_step(float spd_fbk);
+float Friction_Identify_compensate_step(float spd_fbk);
+void Friction_Identify_set_gain(float gain);
+float Gravity_compensate_step(float angle);
+
 float Friction_Identify_get_spd_ref(void);
 float Friction_Identify_get_current_max(void);
 float Friction_Identify_get_current_min(void);
+uint8_t Friction_Identify_get_finish(void);
+float Friction_Identify_get_gain(void);
+
+float Friction_Identify_get_gravity_gain(void);
+void Friction_Identify_set_gravity_gain(float gain);
 
 #endif
 

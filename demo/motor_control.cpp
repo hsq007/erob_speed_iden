@@ -9,6 +9,8 @@
 #include "lpf.h"
 #include "log.h"
 
+// #define MOTOR_EN_FRIC_IDEN // 启动摩檫力辨识
+
 // 模组的参数
 #define MOTOR_CURRENT_BASE (5.4f) // 电机的电流基值=额定电流A
 #define MOTOR_ENCODER_SIM  (524288.0f) // 编码为线数
@@ -47,6 +49,8 @@ typedef struct
     rxpdo_t cmd_raw;  // 电机指令原始值
 }MOTOR_CTRL_t, *MOTOR_CTRL_h;
 
+void MOTOR_CTRL_key(void);
+
 
 MOTOR_CTRL_t g_motor_ctrl;
 FILE *p_file_log = NULL; // 日志文件
@@ -60,8 +64,6 @@ void MOTOR_CTRL_init(void)
     h->current_base = MOTOR_CURRENT_BASE;
     h->speed_ref = 0.0f;
     h->current_max = 5400.0f;
-    // h->en_fric = 0x01;
-    h->en_fric_comp = 0x01;
     lpf_init(&h->lpf_current, 0.2f);
     Friction_Identify_init();
 
@@ -69,7 +71,15 @@ void MOTOR_CTRL_init(void)
     h->cmd_raw.controlword = 0x000F;
     h->cmd_raw.torque_slope = 0x00;
     h->cmd_raw.max_torque = h->current_max / h->current_base;
+    #ifdef MOTOR_EN_FRIC_IDEN
+    h->cmd_raw.mode_of_operation = 0x03; // 控制模式 0X03=PV, 0X04=PT
+    h->en_fric = 0x01;
+    h->en_fric_comp = 0x00;
+    #else
     h->cmd_raw.mode_of_operation = 0x04; // 控制模式 0X03=PV, 0X04=PT
+    h->en_fric = 0x00;
+    h->en_fric_comp = 0x01;
+    #endif
     h->cmd_raw.padding = 0x00;
     h->cmd_raw.speed_limit = MOTOR_ENCODER_SIM; // 最大转速
     h->cmd_raw.speed_limit_2 = MOTOR_ENCODER_SIM;
@@ -98,6 +108,9 @@ void MOTOR_CTRL_step(float dt)
     txpdo_t *h_tx = &h_m->fbk_raw;
     rxpdo_t *h_rx = &h_m->cmd_raw;
     h_m->tick ++;
+
+    // 键盘控制
+    MOTOR_CTRL_key();
     
     // 反馈数据
     h_m->time           += h_m->dt;
@@ -121,10 +134,11 @@ void MOTOR_CTRL_step(float dt)
     }
 
     // 摩檫力补偿
-    h_m->current_fric = Fric_compensate_step(h_m->speed_fbk_rpm);
+    h_m->current_fric = Friction_Identify_compensate_step(h_m->speed_fbk_rpm);
+    h_m->current_gravity = Gravity_compensate_step(h_m->angle_fbk_deg);
     if(h_m->en_fric_comp)
     {
-        h_m->current_ref = h_m->current_fric;
+        h_m->current_offset = h_m->current_fric + h_m->current_gravity;
     }
 
     float current_max = Friction_Identify_get_current_max();
@@ -133,19 +147,22 @@ void MOTOR_CTRL_step(float dt)
     // 打印电机控制和运行参数
     if (h_m->tick % 500 == 0) // 1 Hz
     {
-        ECAT_LOG("spd_ref:%.1f, i_ref:%.1f, i_offset:%.1f, s:0x%04x, angle:%.1f, spd:%.1f, i:%.1f,%.1f, i_m:%.1f,%.1f, i_fric:%.1f\n", 
+        ECAT_LOG("spd_ref:%.1f, i_ref:%.1f, i_offset:%.1f, s:0x%04x, angle:%.1f, spd:%.1f, i:%.1f,%.1f, i_fric:%.1f, i_gravity:%.1f\n", 
             h_m->speed_ref,
             h_m->current_ref, h_m->current_offset, 
             h_tx->statusword, 
             h_m->angle_fbk_deg, h_m->speed_fbk_rpm, 
             h_m->current_fbk, h_m->lpf_current.output,
-            current_max, current_min, h_m->current_fric);
+            h_m->current_fric, h_m->current_gravity);
     }
     // 记录日志 50Hz
-    if(h_m->tick % 10 == 0)
+    if(0x00 == Friction_Identify_get_finish())
     {
-        fprintf(p_data, "%.3f, %.3f, %.1f, %.1f\n", 
-            h_m->time, h_m->speed_fbk_rpm, h_m->current_fbk, h_m->lpf_current.output);
+        if(h_m->tick % 10 == 0)
+        {
+            fprintf(p_data, "%.3f, %.3f, %.1f, %.1f\n", 
+                h_m->time, h_m->speed_fbk_rpm, h_m->current_fbk, h_m->lpf_current.output);
+        }
     }
 }
 
@@ -228,6 +245,35 @@ void MOTOR_CTRL_key(void)
                 KEY_LOG("en_fric:%d\n", h_m->en_fric);
                 break;
             }
+            case 'j':
+            {
+                float gain = Friction_Identify_get_gain() + 0.01f;
+                Friction_Identify_set_gain(gain);
+                KEY_LOG("fric gain:%.3f\n", gain);
+                break;
+            }
+            case 'k':
+            {
+                float gain = Friction_Identify_get_gain() - 0.01f;
+                Friction_Identify_set_gain(gain);
+                KEY_LOG("fric gain:%.3f\n", gain);
+                break;
+            }
+
+            case 'n':
+            {
+                float gain = Friction_Identify_get_gravity_gain() + 0.01f;
+                Friction_Identify_set_gravity_gain(gain);
+                KEY_LOG("gravity gain:%.3f\n", gain);
+                break;
+            }
+            case 'm':
+            {
+                float gain = Friction_Identify_get_gravity_gain() - 0.01f;
+                Friction_Identify_set_gravity_gain(gain);
+                KEY_LOG("gravity gain:%.3f\n", gain);
+                break;
+            }
             default:
             {
                 KEY_LOG("-------------------------------\n");
@@ -236,6 +282,10 @@ void MOTOR_CTRL_key(void)
                 KEY_LOG("s: ref     - 10, spd_ref   -1,\n");
                 KEY_LOG("a: offset  + 10\n");
                 KEY_LOG("w: offset  - 10\n");
+                KEY_LOG("j: fric_gain    + 0.01\n");
+                KEY_LOG("k: fric_gain    - 0.01\n");
+                KEY_LOG("n: gravity_gain + 0.01\n");
+                KEY_LOG("m: gravity_gain - 0.01\n");
                 KEY_LOG("b: stop\n");
                 KEY_LOG("f: en_fric_comp\n");
                 KEY_LOG("c: en_fric_c\n");

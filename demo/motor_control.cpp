@@ -99,7 +99,8 @@ void MOTOR_CTRL_init(void)
     h->cmd_raw.accelerate_down = 2000000;
 
     // 速度环模型
-    TF_2RD_discrete_init(&h->tf_spd_d, 0.0053735f,0.0107470f,0.0053735f, 1.0f,-1.8126470f,0.8341265f);
+    // TF_2RD_discrete_init(&h->tf_spd_d, 0.0053735f,0.0107470f,0.0053735f, 1.0f,-1.8126470f,0.8341265f);
+    TF_2RD_discrete_init(&h->tf_spd_d, 0.0121667f,0.0243333f,0.0121667f, 1.0f, -1.7175803f,0.7660727f);
 
     // 日志文件
     p_file_log = fopen("log.txt", "w");

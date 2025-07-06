@@ -78,7 +78,7 @@ void FREQ_SCAN_init(void)
     h->out_min = 100.0f;
     h->am = 3.0f;
     h->x_0 = -2.0f;
-    h->x_1 = 1.2f;
+    h->x_1 = 2.0f;
     h->dx = 0.1f;
     h->trigger = 0x01;
     h->time_span = 50.0f;

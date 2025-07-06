@@ -1,7 +1,7 @@
 /*
- * @Author: hsq007 2267222816@qq.com
+ * @Author: 
  * @Date: 2024-12-15 15:58:55
- * @LastEditors: hsq007 2267222816@qq.com
+ * @LastEditors: 翼之道男
  * @LastEditTime: 2024-12-15 21:16:36
  * @FilePath: \20241214-M2006电机实验\File\User\freq_scan.c
  * @Description: 这是默认设置,请设置`customMade`, 打开koroFileHeader查看配置 进行设置: https://github.com/OBKoro1/koro1FileHeader/wiki/%E9%85%8D%E7%BD%AE
@@ -69,12 +69,13 @@ uint8_t FREQ_SCAN_single_mdoe_step(FREQ_SCAN_h h);
 uint8_t FREQ_SCAN_continue_mdoe_step(FREQ_SCAN_h h);
 
 FREQ_SCAN_t g_freq_can = {
-    .am = 1.0f,
+    .am = 3.0f,
     .x_0 = -2.0f,
     .x_1 = 1.2f,
     .dx = 0.1f,
     .trigger = 0x01,
     .time_span = 50.0f,
+    .mode = FREQ_SCAN_MODE_CONTINUE;
 };
 
 void FREQ_SCAN_init(void)

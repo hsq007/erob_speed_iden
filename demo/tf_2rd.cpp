@@ -1,9 +1,9 @@
 /*
- * @Author: hsq007 2267222816@qq.com
+ * @Author: 翼之道男
  * @Date: 2024-12-15 20:50:21
- * @LastEditors: hsq007 2267222816@qq.com
+ * @LastEditors: 翼之道男
  * @LastEditTime: 2024-12-15 22:26:51
- * @FilePath: \20241214-M2006电机实验\File\User\tf.c
+ * @FilePath: 翼之道男
  * @Description: 有两个延迟的脉冲传递函数实现
  */
 #include "tf_2rd.h"

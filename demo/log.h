@@ -12,5 +12,6 @@
 #define FRIC_LOG(format, ...) fprintf(p_file_log, "[FRIC]" format"\n", ##__VA_ARGS__);printf("[FRIC]" format"\n", ##__VA_ARGS__)
 #define ECAT_LOG(format, ...) fprintf(p_file_log, "[ECAT]" format, ##__VA_ARGS__);    printf("[ECAT]" format, ##__VA_ARGS__);
 #define KEY_LOG(format, ...)  fprintf(p_file_log, "[KEY]" format, ##__VA_ARGS__);     printf("[KEY]"  format, ##__VA_ARGS__);
+#define FREQ_LOG(format, ...) fprintf(p_file_log, "[FREQ]" format, ##__VA_ARGS__);     printf("[FREQ]"  format, ##__VA_ARGS__);
 #endif
 

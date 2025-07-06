@@ -10,6 +10,7 @@
 #include "lpf.h"
 #include "log.h"
 #include "tf_2rd.h"
+#include "freq_scan.h"
 
 // #define MOTOR_EN_FRIC_IDEN // 启动摩檫力辨识
 
@@ -22,8 +23,11 @@
 // 电机控制结构体
 typedef struct
 {
-    float dt;         // 控制周期 s
+    float dt;         // 固定控制周期 s
+    float dt_2;       // 实际测量的控制周期 s
     float time;       // 时间 s
+    struct timespec time_now;
+    struct timespec time_pre;
     uint16_t  tick;   // 计数
     // 速度控制参数
     float speed_ref;  // 速度目标值 rpm
@@ -52,7 +56,8 @@ typedef struct
     // 延时
     float delay;
     // 速度环模型
-    TF_2RD_t tf_spd;
+    TF_2RD_t tf_spd_d; // 离散化速度模型
+    TF_2RD_t tf_spd_c; // 连续速度模型
 }MOTOR_CTRL_t, *MOTOR_CTRL_h;
 
 void MOTOR_CTRL_key(void);
@@ -72,6 +77,7 @@ void MOTOR_CTRL_init(void)
     h->current_max = 5400.0f;
     lpf_init(&h->lpf_current, 0.2f);
     Friction_Identify_init();
+    FREQ_SCAN_init();
 
     // 电机控制模式配置
     h->cmd_raw.controlword = 0x000F;
@@ -93,7 +99,7 @@ void MOTOR_CTRL_init(void)
     h->cmd_raw.accelerate_down = 2000000;
 
     // 速度环模型
-    TF_2RD_init(&h->tf_spd, 0.005373520777492f,0.010747041554984f,0.005373520777492f, 1.0f,-1.812647010557409f,0.834126506573309f);
+    TF_2RD_discrete_init(&h->tf_spd_d, 0.0053735f,0.0107470f,0.0053735f, 1.0f,-1.8126470f,0.8341265f);
 
     // 日志文件
     p_file_log = fopen("log.txt", "w");
@@ -108,6 +114,8 @@ void MOTOR_CTRL_init(void)
         ECAT_LOG("can not open data.txt\n");
         return;
     }
+    clock_gettime(CLOCK_MONOTONIC, &h->time_now);
+    h->time_pre = h->time_now;
 }
 
 
@@ -120,11 +128,19 @@ void MOTOR_CTRL_step(float dt)
     rxpdo_t *h_rx = &h->cmd_raw;
     h->tick ++;
 
+    // 计算程序运行周期
+    clock_gettime(CLOCK_MONOTONIC, &h->time_now);
+    h->dt_2 = h->time_now.tv_sec - h->time_pre.tv_sec + (h->time_now.tv_nsec - h->time_pre.tv_nsec) * 1e-9;
+    h->time_pre = h->time_now;
+
     // 键盘控制
     MOTOR_CTRL_key();
 
     // 速度环模型
-    float tf_out = TF_2RD_step(&h->tf_spd, dt, h->speed_ref);
+    float tf_out_d = TF_2RD_discrete_step(&h->tf_spd_d, h->dt_2, h->speed_ref);
+
+    // 扫频
+    FREQ_SCAN_step(dt);
     
     // 反馈数据
     h->time           += h->dt;
@@ -138,7 +154,7 @@ void MOTOR_CTRL_step(float dt)
     // 设置电机控制参数
     h_rx->target_torque = h->current_ref / h->current_base; // 电机的电流指令 标幺值 千分比
     h_rx->torque_offset = h->current_offset / h->current_base;
-    h_rx->speed_target  = h->speed_ref * YZDN_MATH_K_RPM2RADPS * MOTOR_K_RADPS2SIMPS; // 速度目标值puls/s
+    h_rx->speed_target  = h->speed_ref * YZDN_MATH_K_RPM2RADPS * MOTOR_K_RADPS2SIMPS; // 速度目标值 puls/s
 
     // 摩檫力辨识
     if(h->en_fric)
@@ -148,6 +164,7 @@ void MOTOR_CTRL_step(float dt)
     }
 
     // 方波速度目标值 用于辨识
+    #if 0
     h->delay += h->dt;
     float period = 6.0f;
     if(h->delay > period)
@@ -162,6 +179,8 @@ void MOTOR_CTRL_step(float dt)
     {
         h->speed_ref = -2.0f;
     }
+    #endif
+    h->speed_ref = FREQ_SCAN_get_input();
 
     // 摩檫力补偿
     h->current_fric = Friction_Identify_compensate_step(h->speed_fbk_rpm);
@@ -177,7 +196,8 @@ void MOTOR_CTRL_step(float dt)
     // 打印电机控制和运行参数
     if (h->tick % 500 == 0) // 1 Hz
     {
-        ECAT_LOG("spd_ref:%.1f, i_ref:%.1f, i_offset:%.1f, s:0x%04x, angle:%.1f, spd:%.1f, i:%.1f,%.1f, i_fric:%.1f, i_gravity:%.1f\n", 
+        ECAT_LOG("dt:%.2f, spd_ref:%.1f, i_ref:%.1f, i_offset:%.1f, s:0x%04x, angle:%.1f, spd:%.1f, i:%.1f,%.1f, i_fric:%.1f, i_gravity:%.1f\n", 
+            h->dt_2 * 1000.0f,
             h->speed_ref,
             h->current_ref, h->current_offset, 
             h_tx->statusword, 
@@ -192,7 +212,7 @@ void MOTOR_CTRL_step(float dt)
         if(1)
         {
             fprintf(p_data, "%.3f, %.3f, %.3f, %.3f, %.1f, %.1f\n", 
-                h->time, h->speed_ref, h->speed_fbk_rpm, tf_out, h->current_fbk, h->lpf_current.output);
+                h->time, h->speed_ref, h->speed_fbk_rpm, tf_out_d, h->current_fbk, h->lpf_current.output);
         }
     }
 }

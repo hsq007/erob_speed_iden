@@ -1,8 +1,7 @@
 #ifndef __FREQ_SCAN_H__
 #define __FREQ_SCAN_H__
 
-
-#include "hsq_math.h"
+#include "yzdn_math.h"
 
 
 void FREQ_SCAN_init(void);

@@ -9,8 +9,7 @@
 #include "freq_scan.h"
 #include "math.h"
 #include "stdio.h"
-
-#define FREQ_SCAN_LOG(format, ...) printf("[FREQ_SCAN]"format"\r\n", ##__VA_ARGS__)
+#include "log.h"
 
 #define FREQ_SCAN_POINT_T (5.0f)  // 每个点采集多少周期
 
@@ -68,15 +67,7 @@ typedef struct
 uint8_t FREQ_SCAN_single_mdoe_step(FREQ_SCAN_h h);
 uint8_t FREQ_SCAN_continue_mdoe_step(FREQ_SCAN_h h);
 
-FREQ_SCAN_t g_freq_can = {
-    .am = 3.0f,
-    .x_0 = -2.0f,
-    .x_1 = 1.2f,
-    .dx = 0.1f,
-    .trigger = 0x01,
-    .time_span = 50.0f,
-    .mode = FREQ_SCAN_MODE_CONTINUE;
-};
+FREQ_SCAN_t g_freq_can;
 
 void FREQ_SCAN_init(void)
 {
@@ -85,6 +76,13 @@ void FREQ_SCAN_init(void)
     h->freq_stop = powf(10.0f, h->x_1);
     h->out_max = -100.0f;
     h->out_min = 100.0f;
+    h->am = 3.0f;
+    h->x_0 = -2.0f;
+    h->x_1 = 1.2f;
+    h->dx = 0.1f;
+    h->trigger = 0x01;
+    h->time_span = 50.0f;
+    h->mode = FREQ_SCAN_MODE_CONTINUE;
 }
 
 // 设置状态机模式
@@ -93,7 +91,7 @@ void FREQ_SCAN_set_state(FREQ_SCAN_h h, FREQ_SCAN_state_e state)
     const char* name[FREQ_SCAN_STATE_NUM] = {"off", "scan", "next", "finish"};
     h->state_pre = h->state;
     h->state = state;
-    FREQ_SCAN_LOG("state:%s -> %s, freq:%.2f, am:%.2f, time:%.2f", 
+    FREQ_LOG("state:%s -> %s, freq:%.2f, am:%.2f, time:%.2f", 
                 name[h->state_pre], name[h->state], h->freq, h->out_am, h->x_time);
 }
 
@@ -135,17 +133,17 @@ void FREQ_SCAN_step(float dt)
 uint8_t FREQ_SCAN_continue_mdoe_step(FREQ_SCAN_h h)
 {
     uint8_t ret = 0x00;
-    h->x = HSQ_MATH_linear_interpolation(0.0f, h->time_span, h->x_0, h->x_1, h->time);
+    h->x = YZDN_MATH_linear_interpolation(0.0f, h->time_span, h->x_0, h->x_1, h->time);
     h->freq = powf(10.0f, h->x);
-    h->det_angle = HSQ_MATH_2PI * h->freq * h->dt;
+    h->det_angle = YZDN_MATH_2PI * h->freq * h->dt;
     h->angle += h->det_angle;
-    if(h->angle > HSQ_MATH_2PI)
+    if(h->angle > YZDN_MATH_2PI)
     {
         h->angle = 0.0f;
     }
     else if(h->angle < 0.0f)
     {
-        h->angle = HSQ_MATH_2PI;
+        h->angle = YZDN_MATH_2PI;
     }
     h->input = h->am * sinf(h->angle);
     if(h->time < h->time_span)
@@ -187,14 +185,14 @@ uint8_t FREQ_SCAN_single_mdoe_step(FREQ_SCAN_h h)
         {
             // 生成扫频正弦输入信号
             h->angle += h->det_angle;
-            if(h->angle > HSQ_MATH_2PI)
+            if(h->angle > YZDN_MATH_2PI)
             {
                 h->angle = 0.0f;
                 h->x_finish = 0x01;
             }
             else if(h->angle < 0.0f)
             {
-                h->angle = HSQ_MATH_2PI;
+                h->angle = YZDN_MATH_2PI;
                 h->x_finish = 0x01;
             }
             h->input = h->am * sinf(h->angle);
@@ -222,7 +220,7 @@ uint8_t FREQ_SCAN_single_mdoe_step(FREQ_SCAN_h h)
                 h->out_min = 10000.0f;
                 FREQ_SCAN_set_state(h, FREQ_SCAN_STATE_NEXT);
                 h->x_finish = 0x00;
-                FREQ_SCAN_LOG("freq:%.2f,am:%.2f", h->freq, h->out_am);
+                FREQ_LOG("freq:%.2f,am:%.2f", h->freq, h->out_am);
             }
             break;
         }
@@ -234,7 +232,7 @@ uint8_t FREQ_SCAN_single_mdoe_step(FREQ_SCAN_h h)
             {
                 h->x += h->dx;
                 h->freq = powf(10.0f, h->x);
-                h->det_angle = HSQ_MATH_2PI * h->freq * h->dt;
+                h->det_angle = YZDN_MATH_2PI * h->freq * h->dt;
                 h->x_time = (1.0f / h->freq) * FREQ_SCAN_POINT_T; // 每个频点采集若干周期
                 FREQ_SCAN_set_state(h, FREQ_SCAN_STATE_SCAN);
             }

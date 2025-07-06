@@ -16,6 +16,8 @@ typedef struct {
     int32_t speed_target;     // 0x60FF:0, int32_t 速度目标值 plus/s
     uint32_t speed_limit;     // 0x60FF:0, uint32_t 最大允许速度 plus/s
     uint32_t speed_limit_2;   // 0x6080:0, uint32_t 最大允许速度2 plus/s
+    uint32_t accelerate_up;   // 0x6083:0, uint32_t 轮廓加速度 plus/s
+    uint32_t accelerate_down; // 0x6084:0, uint32_t 轮廓减速度 plus/s
     uint8_t padding;          // 8 bits padding    填充位16bit对齐
 } __attribute__((__packed__)) rxpdo_t;
 

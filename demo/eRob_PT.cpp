@@ -521,6 +521,12 @@ int erob_map_rxpdo(void)
 
         map_object = 0x60800020;  // 0x6080 任何方向上允许的最大速度pul/s，uint32_t
         retval += ec_SDOwrite(i, 0x1600, 0x09, FALSE, sizeof(map_object), &map_object, EC_TIMEOUTSAFE);
+
+        map_object = 0x60830020;  // 0x6083 轮廓加速度 pul/s，uint32_t
+        retval += ec_SDOwrite(i, 0x1600, 0x0a, FALSE, sizeof(map_object), &map_object, EC_TIMEOUTSAFE);
+
+        map_object = 0x60840020;  // 0x6084 轮廓减速度 pul/s，uint32_t
+        retval += ec_SDOwrite(i, 0x1600, 0x0b, FALSE, sizeof(map_object), &map_object, EC_TIMEOUTSAFE);
         
         // Add 8-bit padding 填充的位
         /*
@@ -530,10 +536,10 @@ int erob_map_rxpdo(void)
             ESC 会报错 SM 配置无效。（参考手册第30页）
         */
         map_object = 0x00000008;  // 8-bit padding
-        retval += ec_SDOwrite(i, 0x1600, 0x00a, FALSE, sizeof(map_object), &map_object, EC_TIMEOUTSAFE);
+        retval += ec_SDOwrite(i, 0x1600, 0x00c, FALSE, sizeof(map_object), &map_object, EC_TIMEOUTSAFE);
         
         // Change the number of PDO mappings to 6 (including padding)
-        uint8 map_count = 10;  // 映射10个数据
+        uint8 map_count = 12;  // 映射10个数据
         retval += ec_SDOwrite(i, 0x1600, 0x00, FALSE, sizeof(map_count), &map_count, EC_TIMEOUTSAFE);
         
         // 4. Configure RXPDO allocation

@@ -47,6 +47,8 @@ typedef struct
     // 电机反馈参数
     txpdo_t fbk_raw;  // 电机反馈参数原始值
     rxpdo_t cmd_raw;  // 电机指令原始值
+    // 延时
+    float delay;
 }MOTOR_CTRL_t, *MOTOR_CTRL_h;
 
 void MOTOR_CTRL_key(void);
@@ -76,13 +78,15 @@ void MOTOR_CTRL_init(void)
     h->en_fric = 0x01;
     h->en_fric_comp = 0x00;
     #else
-    h->cmd_raw.mode_of_operation = 0x04; // 控制模式 0X03=PV, 0X04=PT
+    h->cmd_raw.mode_of_operation = 0x03; // 控制模式 0X03=PV, 0X04=PT
     h->en_fric = 0x00;
     h->en_fric_comp = 0x01;
     #endif
     h->cmd_raw.padding = 0x00;
     h->cmd_raw.speed_limit = MOTOR_ENCODER_SIM; // 最大转速
     h->cmd_raw.speed_limit_2 = MOTOR_ENCODER_SIM;
+    h->cmd_raw.accelerate_up = 2000000; // 加速度限制
+    h->cmd_raw.accelerate_down = 2000000;
 
     // 日志文件
     p_file_log = fopen("log.txt", "w");
@@ -133,6 +137,22 @@ void MOTOR_CTRL_step(float dt)
         h_m->speed_ref = Friction_Identify_get_spd_ref();
     }
 
+    // 方波速度目标值 用于辨识
+    h_m->delay += h_m->dt;
+    float period = 6.0f;
+    if(h_m->delay > period)
+    {
+        h_m->delay = 0.0f;
+    }
+    if(h_m->delay > 0.5f * period)
+    {
+        h_m->speed_ref = 2.0f;
+    }
+    else
+    {
+        h_m->speed_ref = -2.0f;
+    }
+
     // 摩檫力补偿
     h_m->current_fric = Friction_Identify_compensate_step(h_m->speed_fbk_rpm);
     h_m->current_gravity = Gravity_compensate_step(h_m->angle_fbk_deg);
@@ -155,13 +175,14 @@ void MOTOR_CTRL_step(float dt)
             h_m->current_fbk, h_m->lpf_current.output,
             h_m->current_fric, h_m->current_gravity);
     }
-    // 记录日志 50Hz
+    // 记录日志 500Hz
     if(0x00 == Friction_Identify_get_finish())
     {
-        if(h_m->tick % 10 == 0)
+        // if(h_m->tick % 10 == 0)
+        if(1)
         {
-            fprintf(p_data, "%.3f, %.3f, %.1f, %.1f\n", 
-                h_m->time, h_m->speed_fbk_rpm, h_m->current_fbk, h_m->lpf_current.output);
+            fprintf(p_data, "%.3f, %.3f, %.3f, %.1f, %.1f\n", 
+                h_m->time, h_m->speed_ref, h_m->speed_fbk_rpm, h_m->current_fbk, h_m->lpf_current.output);
         }
     }
 }

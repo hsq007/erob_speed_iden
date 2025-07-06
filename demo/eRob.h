@@ -29,6 +29,8 @@ typedef struct {
     int16_t actual_torque;    // 0x6077:0, 16 bits
 } __attribute__((__packed__)) txpdo_t;
 
+extern uint8_t exit_app;
+
 #endif
 
 

@@ -97,6 +97,8 @@ int test_count_sum = 100;
 int test_count = 0;
 float correct_rate = 0;
 
+uint8_t exit_app = 0x00; // 退出程序
+
 
 // 主函数
 int main(int argc, char **argv) 
@@ -187,7 +189,7 @@ OSAL_THREAD_FUNC_RT ecat_thread(void *ptr)
     dorun = 0; // Initialize run flag
     ec_send_processdata(); // Send initial process data
 
-    while (1) 
+    while (exit_app == 0x00) 
     {   // Infinite loop for real-time processing
         /* Calculate next cycle start */
         add_timespec(&ts, cycletime + toff); // Add cycle time to the current time
@@ -265,6 +267,7 @@ OSAL_THREAD_FUNC_RT ecat_thread(void *ptr)
             ec_send_processdata();
         }
     }
+    MOTOR_CTRL_exit();
 }
 
 
@@ -323,7 +326,7 @@ OSAL_THREAD_FUNC ecat_check(void *ptr)
     ECAT_LOG("ecat_check task dt = %.4f s\n", dt_s);
 
     // Infinite loop for monitoring
-    while (1)
+    while(exit_app == 0x00) 
     { 
         // 电机控制相关
         MOTOR_CTRL_step(dt_s);

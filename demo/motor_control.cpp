@@ -20,6 +20,18 @@
 #define MOTOR_ENCODER_SIM_DIV (1.0f/MOTOR_ENCODER_SIM) // 编码器线数的倒数
 #define MOTOR_K_RADPS2SIMPS   (MOTOR_ENCODER_SIM * 1.0F / YZDN_MATH_2PI) // 弧度每秒换算为脉冲每秒
 
+typedef enum
+{
+  MC_MODE_OFF = 0X00,    // 空闲
+  MC_MODE_COMP_PT,      // 重力和摩擦力补偿后的电流环模式
+  MC_MODE_COMP_PV,      // 重力和摩擦力补偿后的速度环模式
+  MC_MODE_FRIC_IDEN,    // 摩檫力辨识
+  MC_MODE_COMP_PV_IDEN, // 重力和摩擦力补偿后的速度环辨识
+  MC_MODE_NUM,          // 模式的数量
+}MOTOR_CTRL_mode_e;
+
+char mc_mode_name[MC_MODE_NUM][25] = {"MC_MODE_OFF","MC_MODE_COMP_PT","MC_MODE_COMP_PV","MC_MODE_FRIC_IDEN","MC_MODE_COMP_PV_IDEN"};
+
 // 电机控制结构体
 typedef struct
 {
@@ -28,6 +40,7 @@ typedef struct
     float time;       // 时间 s
     struct timespec time_now;
     struct timespec time_pre;
+    MOTOR_CTRL_mode_e mode; // 控制模式
     uint16_t  tick;   // 计数
     // 速度控制参数
     float speed_ref;  // 速度目标值 rpm
@@ -44,7 +57,7 @@ typedef struct
     float angle_fbk_deg; // 角度反馈 deg
     // 摩擦和重力补偿
     uint8_t en_fric_comp; // 打开摩檫力补偿 0x01=开启
-    uint8_t en_fric;     // 开启摩檫力补偿 0x01=开启
+    uint8_t en_fric_iden;     // 开启摩檫力补偿 0x01=开启
     float current_fric; // 摩擦力补偿电流 mA
     float current_gravity; // 重力补偿电流 mA
     // 电机参数
@@ -79,19 +92,13 @@ void MOTOR_CTRL_init(void)
     Friction_Identify_init();
     FREQ_SCAN_init();
 
+    // 控制模式
+    h->mode = MC_MODE_OFF;
+
     // 电机控制模式配置
     h->cmd_raw.controlword = 0x000F;
     h->cmd_raw.torque_slope = 0x00;
     h->cmd_raw.max_torque = h->current_max / h->current_base;
-    #ifdef MOTOR_EN_FRIC_IDEN
-    h->cmd_raw.mode_of_operation = 0x03; // 控制模式 0X03=PV, 0X04=PT
-    h->en_fric = 0x01;
-    h->en_fric_comp = 0x00;
-    #else
-    h->cmd_raw.mode_of_operation = 0x03; // 控制模式 0X03=PV, 0X04=PT
-    h->en_fric = 0x00;
-    h->en_fric_comp = 0x01;
-    #endif
     h->cmd_raw.padding = 0x00;
     h->cmd_raw.speed_limit = MOTOR_ENCODER_SIM; // 最大转速
     h->cmd_raw.speed_limit_2 = MOTOR_ENCODER_SIM;
@@ -129,20 +136,88 @@ void MOTOR_CTRL_step(float dt)
     rxpdo_t *h_rx = &h->cmd_raw;
     h->tick ++;
 
+    switch(h->mode)
+    {
+        // 空闲
+        case MC_MODE_OFF:
+        {
+            h->cmd_raw.mode_of_operation = 0x04; // 控制模式 0X03=PV, 0X04=PT
+            h->speed_ref = 0.0f;
+            h->current_ref = 0.0f;
+            h->current_offset = 0.0f;
+            h->en_fric_iden = 0x00;
+            h->en_fric_comp = 0x00;
+            break;
+        }
+        // 摩檫力辨识
+        case MC_MODE_FRIC_IDEN: // 摩檫力辨识
+        {
+            h->cmd_raw.mode_of_operation = 0x03; // 控制模式 0X03=PV, 0X04=PT
+            h->en_fric_iden = 0x01;
+            h->en_fric_comp = 0x00;
+            Friction_Identify_step(h->dt, h->speed_fbk_rpm, h->lpf_current.output, 0.0f);
+            h->speed_ref = Friction_Identify_get_spd_ref();
+            break;
+        }
+        // 带有补偿的速度模型辨识
+        case MC_MODE_COMP_PV_IDEN:
+        {
+            h->cmd_raw.mode_of_operation = 0x03; // 控制模式 0X03=PV, 0X04=PT
+            h->en_fric_iden = 0x00;
+            h->en_fric_comp = 0x01;
+            // 方波速度目标值 用于辨识
+            #if 1
+            h->delay += h->dt;
+            float period = 6.0f;
+            if(h->delay > period)
+            {
+                h->delay = 0.0f;
+            }
+            if(h->delay > 0.5f * period)
+            {
+                h->speed_ref = 2.0f;
+            }
+            else
+            {
+                h->speed_ref = -2.0f;
+            }
+            #else
+            // 正弦扫频辨识
+            FREQ_SCAN_step(dt);
+            h->speed_ref = FREQ_SCAN_get_input();
+            #endif
+            break;
+        }
+        // 带有补偿的力矩模式
+        case MC_MODE_COMP_PT: 
+        {
+            h->cmd_raw.mode_of_operation = 0x04; // 控制模式 0X03=PV, 0X04=PT
+            h->en_fric_iden = 0x00;
+            h->en_fric_comp = 0x01;
+            break;
+        }
+        // 带有补偿的速度模式
+        case MC_MODE_COMP_PV:
+        {
+            h->cmd_raw.mode_of_operation = 0x03; // 控制模式 0X03=PV, 0X04=PT
+            h->en_fric_iden = 0x00;
+            h->en_fric_comp = 0x01;
+            break;
+        }
+        default:
+            break;
+    }
+
     // 计算程序运行周期
     clock_gettime(CLOCK_MONOTONIC, &h->time_now);
     h->dt_2 = h->time_now.tv_sec - h->time_pre.tv_sec + (h->time_now.tv_nsec - h->time_pre.tv_nsec) * 1e-9;
     h->time_pre = h->time_now;
+    // 速度环模型
+    float tf_out_d = TF_2RD_discrete_step(&h->tf_spd_d, h->dt_2, h->speed_ref);
 
     // 键盘控制
     MOTOR_CTRL_key();
 
-    // 速度环模型
-    float tf_out_d = TF_2RD_discrete_step(&h->tf_spd_d, h->dt_2, h->speed_ref);
-
-    // 扫频
-    FREQ_SCAN_step(dt);
-    
     // 反馈数据
     h->time           += h->dt;
     h->angle_fbk      = h_tx->actual_position * MOTOR_ENCODER_SIM_DIV * YZDN_MATH_2PI;
@@ -157,32 +232,6 @@ void MOTOR_CTRL_step(float dt)
     h_rx->torque_offset = h->current_offset / h->current_base;
     h_rx->speed_target  = h->speed_ref * YZDN_MATH_K_RPM2RADPS * MOTOR_K_RADPS2SIMPS; // 速度目标值 puls/s
 
-    // 摩檫力辨识
-    if(h->en_fric)
-    {
-        Friction_Identify_step(h->dt, h->speed_fbk_rpm, h->lpf_current.output, 0.0f);
-        h->speed_ref = Friction_Identify_get_spd_ref();
-    }
-
-    // 方波速度目标值 用于辨识
-    #if 0
-    h->delay += h->dt;
-    float period = 6.0f;
-    if(h->delay > period)
-    {
-        h->delay = 0.0f;
-    }
-    if(h->delay > 0.5f * period)
-    {
-        h->speed_ref = 2.0f;
-    }
-    else
-    {
-        h->speed_ref = -2.0f;
-    }
-    #endif
-    h->speed_ref = FREQ_SCAN_get_input();
-
     // 摩檫力补偿
     h->current_fric = Friction_Identify_compensate_step(h->speed_fbk_rpm);
     h->current_gravity = Gravity_compensate_step(h->angle_fbk_deg);
@@ -191,30 +240,20 @@ void MOTOR_CTRL_step(float dt)
         h->current_offset = h->current_fric + h->current_gravity;
     }
 
-    float current_max = Friction_Identify_get_current_max();
-    float current_min = Friction_Identify_get_current_min();
-
     // 打印电机控制和运行参数
     if (h->tick % 500 == 0) // 1 Hz
     {
-        ECAT_LOG("dt:%.2f, spd_ref:%.1f, i_ref:%.1f, i_offset:%.1f, s:0x%04x, angle:%.1f, spd:%.1f, i:%.1f,%.1f, i_fric:%.1f, i_gravity:%.1f\n", 
-            h->dt_2 * 1000.0f,
-            h->speed_ref,
-            h->current_ref, h->current_offset, 
-            h_tx->statusword, 
-            h->angle_fbk_deg, h->speed_fbk_rpm, 
-            h->current_fbk, h->lpf_current.output,
+        ECAT_LOG("mode:%d, spd_ref:%.1f, i_ref:%.1f, i_offset:%.1f, angle:%.1f, spd:%.1f, i:%.1f, i_fric:%.1f, i_gravity:%.1f\n", 
+            h->mode,
+            h->speed_ref, h->current_ref, h->current_offset, 
+            h->angle_fbk_deg, h->speed_fbk_rpm, h->current_fbk, 
             h->current_fric, h->current_gravity);
     }
     // 记录日志 500Hz
     if(0x00 == Friction_Identify_get_finish())
     {
-        // if(h->tick % 10 == 0)
-        if(1)
-        {
-            fprintf(p_data, "%.3f, %.3f, %.3f, %.3f, %.1f, %.1f\n", 
-                h->time, h->speed_ref, h->speed_fbk_rpm, tf_out_d, h->current_fbk, h->lpf_current.output);
-        }
+        fprintf(p_data, "%.3f, %.3f, %.3f, %.3f, %.1f, %.1f\n", 
+            h->time, h->speed_ref, h->speed_fbk_rpm, tf_out_d, h->current_fbk, h->lpf_current.output);
     }
 }
 
@@ -264,6 +303,19 @@ void MOTOR_CTRL_key(void)
         KEY_LOG("input cmd:%c\n",ch);
         switch(ch)
         {
+            case 'p':
+            {
+                if(h->mode < (MC_MODE_NUM - 0x01))
+                {
+                    h->mode = MOTOR_CTRL_mode_e((uint8_t)h->mode + 0x01);
+                }
+                else
+                {
+                    h->mode = MC_MODE_OFF;
+                }
+                KEY_LOG("mc mode:%s\n", mc_mode_name[h->mode])
+                break;
+            }
             case 'w':
             {
                 h->current_ref += 10.0f;
@@ -307,8 +359,8 @@ void MOTOR_CTRL_key(void)
             }
             case 'c':
             {
-                h->en_fric = 0x01 - h->en_fric;
-                KEY_LOG("en_fric:%d\n", h->en_fric);
+                h->en_fric_iden = 0x01 - h->en_fric_iden;
+                KEY_LOG("en_fric_iden:%d\n", h->en_fric_iden);
                 break;
             }
             case 'j':

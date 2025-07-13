@@ -11,6 +11,7 @@
 #include "log.h"
 #include "tf_2rd.h"
 #include "freq_scan.h"
+#include "slop.h"
 
 // #define MOTOR_EN_FRIC_IDEN // 启动摩檫力辨识
 
@@ -20,17 +21,29 @@
 #define MOTOR_ENCODER_SIM_DIV (1.0f/MOTOR_ENCODER_SIM) // 编码器线数的倒数
 #define MOTOR_K_RADPS2SIMPS   (MOTOR_ENCODER_SIM * 1.0F / YZDN_MATH_2PI) // 弧度每秒换算为脉冲每秒
 
+#define MOTOR_UNLIMITED_ACCEL (1000.0F)  // 无限加速度参数 rpm/s
+#define MOTOR_LIMITED_ACCEL (10.0f)  // 受限的加速度参数 rpm/s
+
 typedef enum
 {
   MC_MODE_OFF = 0X00,    // 空闲
+  MC_MODE_COMP_FRIC_PT,      // 摩擦力补偿后的电流环模式
+  MC_MODE_COMP_GRAVITY_PT,      // 重力补偿后的电流环模式
   MC_MODE_COMP_PT,      // 重力和摩擦力补偿后的电流环模式
   MC_MODE_COMP_PV,      // 重力和摩擦力补偿后的速度环模式
   MC_MODE_FRIC_IDEN,    // 摩檫力辨识
-  MC_MODE_COMP_PV_IDEN, // 重力和摩擦力补偿后的速度环辨识
+  MC_MODE_COMP_PV_IDEN_SIN, // 重力和摩擦力补偿后的速度环辨识 正弦模式
+  MC_MODE_COMP_PV_IDEN_SQUARE, // 重力和摩擦力补偿后的速度环辨识 方波模式
+  MC_MODE_COMP_PV_IDEN_SIN_2, // 重力和摩擦力补偿后的速度环辨识 正弦模式 加速度限幅
+  MC_MODE_COMP_PV_IDEN_SQUARE_2, // 重力和摩擦力补偿后的速度环辨识 方波模式 加速度限幅
   MC_MODE_NUM,          // 模式的数量
 }MOTOR_CTRL_mode_e;
 
-char mc_mode_name[MC_MODE_NUM][25] = {"MC_MODE_OFF","MC_MODE_COMP_PT","MC_MODE_COMP_PV","MC_MODE_FRIC_IDEN","MC_MODE_COMP_PV_IDEN"};
+char mc_mode_name[MC_MODE_NUM][45] = {
+    "MC_MODE_OFF","MC_MODE_COMP_FRIC_PT",
+    "MC_MODE_COMP_GRAVITY_PT", "MC_MODE_COMP_PT","MC_MODE_COMP_PV",
+    "MC_MODE_FRIC_IDEN","MC_MODE_COMP_PV_IDEN_SIN","MC_MODE_COMP_PV_IDEN_SQUARE",
+    "MC_MODE_COMP_PV_IDEN_SIN_2","MC_MODE_COMP_PV_IDEN_SQUARE_2"};
 
 // 电机控制结构体
 typedef struct
@@ -49,6 +62,9 @@ typedef struct
     float current_ref; // 电流目标值 mA
     float current_offset; // 电流前馈 mA
     float current_max; // 最大电流限制 mA
+    // 加速度限制
+    float accel_limit; // 加速限制 rad/s^2 R
+    float accel_limit_rpm; // 加速度限制 rpm/s R/W
     // 反馈参数
     float current_fbk; // 电流反馈 mA
     float speed_fbk;   // 速度反馈 rad/s
@@ -57,6 +73,7 @@ typedef struct
     float angle_fbk_deg; // 角度反馈 deg
     // 摩擦和重力补偿
     uint8_t en_fric_comp; // 打开摩檫力补偿 0x01=开启
+    uint8_t en_gravity_comp; // 使能重力补偿
     uint8_t en_fric_iden;     // 开启摩檫力补偿 0x01=开启
     float current_fric; // 摩擦力补偿电流 mA
     float current_gravity; // 重力补偿电流 mA
@@ -71,6 +88,7 @@ typedef struct
     // 速度环模型
     TF_2RD_t tf_spd_d; // 离散化速度模型
     TF_2RD_t tf_spd_c; // 连续速度模型
+    SLOP_t   slop_spd; // 斜坡模型
 }MOTOR_CTRL_t, *MOTOR_CTRL_h;
 
 void MOTOR_CTRL_key(void);
@@ -91,6 +109,7 @@ void MOTOR_CTRL_init(void)
     lpf_init(&h->lpf_current, 0.2f);
     Friction_Identify_init();
     FREQ_SCAN_init();
+    SLOP_init(&h->slop_spd, 0.0001f);
 
     // 控制模式
     h->mode = MC_MODE_OFF;
@@ -122,6 +141,12 @@ void MOTOR_CTRL_init(void)
         ECAT_LOG("can not open data.txt\n");
         return;
     }
+
+    uint32_t accel_limit = MOTOR_LIMITED_ACCEL * YZDN_MATH_K_RPM2RADPS * MOTOR_K_RADPS2SIMPS;
+    uint32_t accel_unlimit = MOTOR_UNLIMITED_ACCEL * YZDN_MATH_K_RPM2RADPS * MOTOR_K_RADPS2SIMPS;
+    ECAT_LOG("accel_limit:%.1f rpm/s, %d cnt/s\n", MOTOR_LIMITED_ACCEL, accel_limit);
+    ECAT_LOG("accel_unlimit:%.1f rpm/s, %d cnt/s\n", MOTOR_UNLIMITED_ACCEL, accel_unlimit);
+
     clock_gettime(CLOCK_MONOTONIC, &h->time_now);
     h->time_pre = h->time_now;
 }
@@ -147,26 +172,32 @@ void MOTOR_CTRL_step(float dt)
             h->current_offset = 0.0f;
             h->en_fric_iden = 0x00;
             h->en_fric_comp = 0x00;
+            h->en_gravity_comp = 0x00;
             break;
         }
+
+
         // 摩檫力辨识
         case MC_MODE_FRIC_IDEN: // 摩檫力辨识
         {
             h->cmd_raw.mode_of_operation = 0x03; // 控制模式 0X03=PV, 0X04=PT
             h->en_fric_iden = 0x01;
             h->en_fric_comp = 0x00;
+            h->en_gravity_comp = 0x00;
             Friction_Identify_step(h->dt, h->speed_fbk_rpm, h->lpf_current.output, 0.0f);
             h->speed_ref = Friction_Identify_get_spd_ref();
+            h->accel_limit_rpm = MOTOR_UNLIMITED_ACCEL;
             break;
         }
         // 带有补偿的速度模型辨识
-        case MC_MODE_COMP_PV_IDEN:
+        case MC_MODE_COMP_PV_IDEN_SQUARE:
         {
             h->cmd_raw.mode_of_operation = 0x03; // 控制模式 0X03=PV, 0X04=PT
             h->en_fric_iden = 0x00;
             h->en_fric_comp = 0x01;
+            h->en_gravity_comp = 0x01;
+            h->accel_limit_rpm = MOTOR_UNLIMITED_ACCEL;
             // 方波速度目标值 用于辨识
-            #if 1
             h->delay += h->dt;
             float period = 6.0f;
             if(h->delay > period)
@@ -181,19 +212,91 @@ void MOTOR_CTRL_step(float dt)
             {
                 h->speed_ref = -2.0f;
             }
-            #else
+            break;
+        }
+        // 带有补偿的速度模型辨识
+        case MC_MODE_COMP_PV_IDEN_SIN:
+        {
+            h->cmd_raw.mode_of_operation = 0x03; // 控制模式 0X03=PV, 0X04=PT
+            h->en_fric_iden = 0x00;
+            h->en_fric_comp = 0x01;
+            h->en_gravity_comp = 0x01;
+            h->accel_limit_rpm = MOTOR_UNLIMITED_ACCEL;
             // 正弦扫频辨识
             FREQ_SCAN_step(dt);
             h->speed_ref = FREQ_SCAN_get_input();
-            #endif
             break;
         }
+
+        // 带有补偿的速度模型辨识
+        case MC_MODE_COMP_PV_IDEN_SQUARE_2:
+        {
+            h->cmd_raw.mode_of_operation = 0x03; // 控制模式 0X03=PV, 0X04=PT
+            h->en_fric_iden = 0x00;
+            h->en_fric_comp = 0x01;
+            h->en_gravity_comp = 0x01;
+            h->accel_limit_rpm = MOTOR_LIMITED_ACCEL; // 加速限制 rpm/s
+            // 方波速度目标值 用于辨识
+            h->delay += h->dt;
+            float period = 6.0f;
+            if(h->delay > period)
+            {
+                h->delay = 0.0f;
+            }
+            if(h->delay > 0.5f * period)
+            {
+                h->speed_ref = 2.0f;
+            }
+            else
+            {
+                h->speed_ref = -2.0f;
+            }
+            break;
+        }
+        // 带有补偿的速度模型辨识
+        case MC_MODE_COMP_PV_IDEN_SIN_2:
+        {
+            h->cmd_raw.mode_of_operation = 0x03; // 控制模式 0X03=PV, 0X04=PT
+            h->en_fric_iden = 0x00;
+            h->en_fric_comp = 0x01;
+            h->en_gravity_comp = 0x01;
+            h->accel_limit_rpm = MOTOR_LIMITED_ACCEL; // 加速限制 rpm/s
+            // 正弦扫频辨识
+            FREQ_SCAN_step(dt);
+            h->speed_ref = FREQ_SCAN_get_input();
+            break;
+        }
+
         // 带有补偿的力矩模式
         case MC_MODE_COMP_PT: 
         {
             h->cmd_raw.mode_of_operation = 0x04; // 控制模式 0X03=PV, 0X04=PT
             h->en_fric_iden = 0x00;
             h->en_fric_comp = 0x01;
+            h->en_gravity_comp = 0x01;
+            h->accel_limit_rpm = MOTOR_UNLIMITED_ACCEL;
+            break;
+        }
+
+        // 带有补偿的力矩模式
+        case MC_MODE_COMP_FRIC_PT: 
+        {
+            h->cmd_raw.mode_of_operation = 0x04; // 控制模式 0X03=PV, 0X04=PT
+            h->en_fric_iden = 0x00;
+            h->en_fric_comp = 0x01;
+            h->en_gravity_comp = 0x00;
+            h->accel_limit_rpm = MOTOR_UNLIMITED_ACCEL;
+            break;
+        }
+
+        // 带有补偿的力矩模式
+        case MC_MODE_COMP_GRAVITY_PT: 
+        {
+            h->cmd_raw.mode_of_operation = 0x04; // 控制模式 0X03=PV, 0X04=PT
+            h->en_fric_iden = 0x00;
+            h->en_fric_comp = 0x00;
+            h->en_gravity_comp = 0x01;
+            h->accel_limit_rpm = MOTOR_UNLIMITED_ACCEL;
             break;
         }
         // 带有补偿的速度模式
@@ -202,6 +305,8 @@ void MOTOR_CTRL_step(float dt)
             h->cmd_raw.mode_of_operation = 0x03; // 控制模式 0X03=PV, 0X04=PT
             h->en_fric_iden = 0x00;
             h->en_fric_comp = 0x01;
+            h->en_gravity_comp = 0x01;
+            h->accel_limit_rpm = MOTOR_UNLIMITED_ACCEL;
             break;
         }
         default:
@@ -213,7 +318,8 @@ void MOTOR_CTRL_step(float dt)
     h->dt_2 = h->time_now.tv_sec - h->time_pre.tv_sec + (h->time_now.tv_nsec - h->time_pre.tv_nsec) * 1e-9;
     h->time_pre = h->time_now;
     // 速度环模型
-    float tf_out_d = TF_2RD_discrete_step(&h->tf_spd_d, h->dt_2, h->speed_ref);
+    float ref_slop = SLOP_step(&h->slop_spd, h->dt_2, h->accel_limit_rpm, h->speed_ref);
+    float tf_out_d = TF_2RD_discrete_step(&h->tf_spd_d, h->dt_2, ref_slop);
 
     // 键盘控制
     MOTOR_CTRL_key();
@@ -228,6 +334,14 @@ void MOTOR_CTRL_step(float dt)
     lpf_step(&h->lpf_current, h->current_fbk, h->dt);
 
     // 设置电机控制参数
+    h->accel_limit = h->accel_limit_rpm * YZDN_MATH_K_RPM2RADPS;
+    float accel_raw = h->accel_limit_rpm * YZDN_MATH_K_RPM2RADPS * MOTOR_K_RADPS2SIMPS;
+    if(accel_raw > 2000000.0f)
+    {
+        accel_raw = 2000000.0f;
+    }
+    h_rx->accelerate_up =  accel_raw;
+    h_rx->accelerate_down =  accel_raw;
     h_rx->target_torque = h->current_ref / h->current_base; // 电机的电流指令 标幺值 千分比
     h_rx->torque_offset = h->current_offset / h->current_base;
     h_rx->speed_target  = h->speed_ref * YZDN_MATH_K_RPM2RADPS * MOTOR_K_RADPS2SIMPS; // 速度目标值 puls/s
@@ -235,10 +349,8 @@ void MOTOR_CTRL_step(float dt)
     // 摩檫力补偿
     h->current_fric = Friction_Identify_compensate_step(h->speed_fbk_rpm);
     h->current_gravity = Gravity_compensate_step(h->angle_fbk_deg);
-    if(h->en_fric_comp)
-    {
-        h->current_offset = h->current_fric + h->current_gravity;
-    }
+    h->current_offset = h->en_fric_comp * h->current_fric + h->en_gravity_comp * h->current_gravity;
+   
 
     // 打印电机控制和运行参数
     if (h->tick % 500 == 0) // 1 Hz

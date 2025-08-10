@@ -1,3 +1,8 @@
+/*
+ * @Author: 
+ * @Date: 2025-08-06 15:58:55
+ * @LastEditors: 抖音@翼之道男
+ */
 #ifndef __FRICTION_IDENTIFY_H__
 #define __FRICTION_IDENTIFY_H__
 

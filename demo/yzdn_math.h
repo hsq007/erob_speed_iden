@@ -1,10 +1,7 @@
 /*
- * @Author: 翼之道男
- * @Date: 2024-12-14 22:22:58
- * @LastEditors: 翼之道男
- * @LastEditTime: 2024-12-15 17:42:12
- * @FilePath: \File\User\"yzdn_math.h"
- * @Description: 翼之道男
+ * @Author: 
+ * @Date: 2025-08-06 15:58:55
+ * @LastEditors: 抖音@翼之道男
  */
 #ifndef YZDN_MATH_H__
 #define YZDN_MATH_H__

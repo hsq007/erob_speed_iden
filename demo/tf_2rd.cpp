@@ -1,9 +1,9 @@
 /*
- * @Author: 翼之道男
- * @Date: 2024-12-15 20:50:21
- * @LastEditors: 翼之道男
- * @LastEditTime: 2024-12-15 22:26:51
- * @FilePath: 翼之道男
+ * @Author: 
+ * @Date: 2025-08-06 15:58:55
+ * @LastEditors: 抖音@翼之道男
+ */
+/*
  * @Description: 有两个延迟的脉冲传递函数实现
  */
 #include "tf_2rd.h"

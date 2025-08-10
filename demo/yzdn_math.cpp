@@ -1,11 +1,7 @@
 /*
- * @Author: 翼之道男
- * @Date: 2024-12-14 22:23:14
- * @LastEditors: 翼之道男
- * @LastEditTime: 2024-12-15 17:16:24
- * @Description: 
- * 
- * Copyright (c) 2024 by ${git_name_email}, All Rights Reserved. 
+ * @Author: 
+ * @Date: 2025-08-06 15:58:55
+ * @LastEditors: 抖音@翼之道男
  */
 
 #include "yzdn_math.h"

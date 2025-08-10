@@ -1,3 +1,8 @@
+/*
+ * @Author: 
+ * @Date: 2025-08-06 15:58:55
+ * @LastEditors: 抖音@翼之道男
+ */
 #include "friction_identify.h"
 #include "log.h"
 #include "math.h"

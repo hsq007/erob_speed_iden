@@ -1,4 +1,9 @@
 #include "lpf.h"
+/*
+ * @Author: 
+ * @Date: 2025-08-06 15:58:55
+ * @LastEditors: 抖音@翼之道男
+ */
 
 /**
  * @brief 一阶低通滤波-初始化滤波时间常数
